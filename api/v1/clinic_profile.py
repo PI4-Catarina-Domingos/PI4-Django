@@ -1,0 +1,266 @@
+import hashlib
+import uuid
+
+from django.db.models import Count, Max, Min, Q
+from django.http import JsonResponse
+from django.views.decorators.cache import never_cache
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+)
+from rest_framework.exceptions import AuthenticationFailed
+
+from apps.accounts.authentication import PI4TokenAuthentication
+from apps.accounts.models import ClinicMembership
+from apps.doctors.models import Doctor
+from apps.orders.models import Order
+
+
+def _authenticated_clinic(request):
+    try:
+        result = PI4TokenAuthentication().authenticate(request)
+    except AuthenticationFailed:
+        return None, JsonResponse(
+            {"error": {"code": "UNAUTHENTICATED", "message": "Sessão inválida ou expirada."}},
+            status=401,
+        )
+    if result is None:
+        return None, JsonResponse(
+            {"error": {"code": "UNAUTHENTICATED", "message": "Autenticação necessária."}},
+            status=401,
+        )
+
+    actor, _ = result
+    if actor.role != "CLINIC":
+        return None, JsonResponse(
+            {"error": {"code": "FORBIDDEN", "message": "Operação reservada ao perfil Clínica."}},
+            status=403,
+        )
+    try:
+        membership = ClinicMembership.objects.select_related("clinic").get(user=actor.user)
+    except ClinicMembership.DoesNotExist:
+        return None, JsonResponse(
+            {"error": {"code": "FORBIDDEN", "message": "Utilizador sem clínica associada."}},
+            status=403,
+        )
+    return membership.clinic, None
+
+
+def _doctor_item(doctor):
+    return {
+        "id": str(doctor.id),
+        "name": doctor.name,
+        "email": doctor.email,
+        "phone": doctor.phone,
+        "licenseNumber": doctor.license_number,
+        "specialty": doctor.specialty,
+        "active": doctor.active,
+    }
+
+
+@never_cache
+@api_view(["GET"])
+@authentication_classes([])
+def clinic_doctors(request):
+    clinic, denied = _authenticated_clinic(request)
+    if denied:
+        return denied
+
+    query = request.query_params.get("q", "").strip()
+    if len(query) > 200:
+        return JsonResponse(
+            {"error": {"code": "VALIDATION_ERROR", "message": "Pesquisa inválida."}},
+            status=422,
+        )
+
+    queryset = (
+        Doctor.objects.filter(
+            clinic_associations__clinic=clinic,
+            clinic_associations__active=True,
+        )
+        .distinct()
+        .order_by("name", "id")
+    )
+    if query:
+        queryset = queryset.filter(
+            Q(name__icontains=query)
+            | Q(email__icontains=query)
+            | Q(license_number__icontains=query)
+            | Q(specialty__icontains=query)
+        )
+
+    items = list(queryset[:500])
+    return JsonResponse(
+        {
+            "data": {
+                "doctors": [_doctor_item(item) for item in items],
+                "totals": {"all": len(items)},
+            }
+        }
+    )
+
+
+@never_cache
+@api_view(["GET"])
+@authentication_classes([])
+def clinic_doctor_detail(request, doctor_id):
+    clinic, denied = _authenticated_clinic(request)
+    if denied:
+        return denied
+
+    try:
+        parsed_id = uuid.UUID(str(doctor_id))
+    except (ValueError, TypeError, AttributeError):
+        return JsonResponse(
+            {"error": {"code": "NOT_FOUND", "message": "Médico não encontrado."}},
+            status=404,
+        )
+
+    doctor = (
+        Doctor.objects.filter(
+            id=parsed_id,
+            clinic_associations__clinic=clinic,
+            clinic_associations__active=True,
+        )
+        .distinct()
+        .first()
+    )
+    if doctor is None:
+        return JsonResponse(
+            {"error": {"code": "NOT_FOUND", "message": "Médico não encontrado."}},
+            status=404,
+        )
+    return JsonResponse({"data": {"doctor": _doctor_item(doctor)}})
+
+
+def _patient_id(clinic_id, patient_name):
+    digest = hashlib.sha256(
+        f"{clinic_id}:{patient_name.strip().casefold()}".encode("utf-8")
+    ).hexdigest()
+    return str(uuid.UUID(digest[:32]))
+
+
+@never_cache
+@api_view(["GET"])
+@authentication_classes([])
+def clinic_patients(request):
+    clinic, denied = _authenticated_clinic(request)
+    if denied:
+        return denied
+
+    query = request.query_params.get("q", "").strip()
+    if len(query) > 200:
+        return JsonResponse(
+            {"error": {"code": "VALIDATION_ERROR", "message": "Pesquisa inválida."}},
+            status=422,
+        )
+
+    queryset = Order.objects.filter(clinic=clinic)
+    if query:
+        queryset = queryset.filter(patient_name__icontains=query)
+
+    rows = list(
+        queryset.values("patient_name")
+        .annotate(
+            orderCount=Count("id"),
+            firstOrderAt=Min("created_at"),
+            lastOrderAt=Max("created_at"),
+        )
+        .order_by("patient_name")[:500]
+    )
+    items = [
+        {
+            "id": _patient_id(clinic.id, row["patient_name"]),
+            "name": row["patient_name"],
+            "orderCount": row["orderCount"],
+            "firstOrderAt": row["firstOrderAt"].isoformat(),
+            "lastOrderAt": row["lastOrderAt"].isoformat(),
+        }
+        for row in rows
+    ]
+    return JsonResponse(
+        {
+            "data": {
+                "patients": items,
+                "totals": {"all": len(items)},
+                "source": "orders",
+            }
+        }
+    )
+
+
+@never_cache
+@api_view(["GET"])
+@authentication_classes([])
+def clinic_patient_detail(request, patient_id):
+    clinic, denied = _authenticated_clinic(request)
+    if denied:
+        return denied
+    try:
+        patient_id = str(uuid.UUID(str(patient_id)))
+    except (ValueError, TypeError, AttributeError):
+        return JsonResponse(
+            {"error": {"code": "NOT_FOUND", "message": "Paciente não encontrado."}},
+            status=404,
+        )
+
+    names = (
+        Order.objects.filter(clinic=clinic)
+        .values_list("patient_name", flat=True)
+        .distinct()
+    )
+    patient_name = next(
+        (name for name in names if _patient_id(clinic.id, name) == patient_id),
+        None,
+    )
+    if patient_name is None:
+        return JsonResponse(
+            {"error": {"code": "NOT_FOUND", "message": "Paciente não encontrado."}},
+            status=404,
+        )
+
+    orders = Order.objects.filter(clinic=clinic, patient_name=patient_name)
+    order_count = orders.count()
+    rows = list(orders.order_by("-created_at", "-id")[:100])
+    if not rows:
+        return JsonResponse(
+            {"error": {"code": "NOT_FOUND", "message": "Paciente não encontrado."}},
+            status=404,
+        )
+    return JsonResponse(
+        {
+            "data": {
+                "patient": {
+                    "id": patient_id,
+                    "name": patient_name,
+                    "orderCount": order_count,
+                    "orders": [
+                        {
+                            "id": str(order.id),
+                            "doctorName": order.doctor_name,
+                            "createdAt": order.created_at.isoformat(),
+                        }
+                        for order in rows
+                    ],
+                }
+            }
+        }
+    )
+
+
+@never_cache
+@api_view(["GET"])
+@authentication_classes([])
+def clinic_odontogram(request):
+    clinic, denied = _authenticated_clinic(request)
+    if denied:
+        return denied
+    return JsonResponse(
+        {
+            "error": {
+                "code": "NOT_CONFIGURED",
+                "message": "O odontograma ainda não está disponível no schema de dados.",
+            }
+        },
+        status=501,
+    )

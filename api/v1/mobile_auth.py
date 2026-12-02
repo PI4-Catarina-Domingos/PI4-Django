@@ -51,7 +51,7 @@ def mobile_login(request):
         return error("INVALID_CREDENTIALS", 401)
 
     profile = serialize_user(user)
-    if profile is None or profile["role"] != "COLLABORATOR":
+    if profile is None or profile["role"] not in {"COLLABORATOR", "CLINIC"}:
         return error("FORBIDDEN", 403)
 
     session, token = create_session(user, mobile=True)
@@ -79,7 +79,7 @@ def mobile_session(request):
         return error("UNAUTHENTICATED", 401)
 
     profile = serialize_user(authenticated.user)
-    if profile is None or profile["role"] != "COLLABORATOR":
+    if profile is None or profile["role"] not in {"COLLABORATOR", "CLINIC"}:
         return error("FORBIDDEN", 403)
     return JsonResponse({"data": {"user": profile}})
 

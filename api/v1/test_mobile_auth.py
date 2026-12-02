@@ -54,6 +54,16 @@ class MobileAuthenticationTests(SimpleTestCase):
         self.assertEqual(self.login().status_code, 403)
         create.assert_not_called()
 
+    @patch("api.v1.mobile_auth.create_session")
+    @patch("api.v1.mobile_auth.serialize_user", return_value={"role": "CLINIC", "clinicId": "clinic-id"})
+    @patch("api.v1.mobile_auth.authenticate_credentials")
+    def test_clinic_can_create_mobile_session(self, authenticate, profile, create):
+        expires_at = datetime(2026, 11, 30, 12, 30, tzinfo=UTC)
+        create.return_value = (SimpleNamespace(expires_at=expires_at), TOKEN)
+        response = self.login()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["user"]["role"], "CLINIC")
+
     @patch("api.v1.mobile_auth.authenticate_credentials", return_value=None)
     def test_invalid_credentials_return_401(self, authenticate):
         response = self.login()
