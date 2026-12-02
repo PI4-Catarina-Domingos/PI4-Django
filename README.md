@@ -22,15 +22,15 @@ O destino é selecionado por `PI4_DB_TARGET`.
 | Destino | Configuração |
 | --- | --- |
 | `local` | Por omissão. `PI4_DB_NAME`, `PI4_DB_USER`, `PI4_DB_PASSWORD`, `PI4_DB_HOST` e `PI4_DB_PORT`. Exige loopback e uma base `pi4_`. |
-| `neon` | `NEON_DATABASE_URL` com a ligação **direta** a `neondb`, `PI4_NEON_BRANCH_ID` com o ID confirmado na consola e `PI4_DB_SCHEMA=pi4`. Liga com `verify-full` e `channel_binding=require`. Se o libpq não encontrar raízes no sistema, apontar `PI4_NEON_CA_FILE` para um bundle PEM de CAs de confiança. |
+| `neon` | `NEON_RUNTIME_DATABASE_URL` com a ligação **direta** do role `pi4_runtime_development` a `neondb`, `PI4_NEON_BRANCH_ID=br-icy-hall-bjuudymk` e `PI4_DB_SCHEMA=pi4`. Liga com `verify-full` e `channel_binding=require`. Se o libpq não encontrar raízes no sistema, apontar `PI4_NEON_CA_FILE` para um bundle PEM de CAs de confiança. |
 | `test` | SQLite em memória. `manage.py test` seleciona-o mesmo que o ambiente do terminal esteja em Neon. O runner recusa configurar PostgreSQL para a suite. |
 | Produção futura | Destino reservado até aprovação da infraestrutura e de credenciais de runtime com privilégios mínimos. |
 
-O modo Neon é só de leitura por omissão. Usar `PI4_NEON_READ_ONLY=false` apenas na branch de desenvolvimento confirmada para operações de escrita, incluindo login e logout. Cada ligação valida a base, o schema e o ID da branch antes das consultas da aplicação. Usar a opção de ligação direta da consola Neon para manter o `search_path` por ligação.
+O modo Neon é só de leitura por omissão. Usar `PI4_NEON_READ_ONLY=false` apenas na branch de desenvolvimento confirmada para operações de escrita, incluindo login e logout. Cada ligação valida a base, o schema, o ID da branch e o role antes das consultas da aplicação. A credencial owner é exclusiva da administração SQL e das migrations.
 
-O Django aplica search_path=<PI4_DB_SCHEMA>,public na ligação, para resolver os nomes de tabela no schema real. A base local confirmada nesta auditoria é pi4_dev, com PostgreSQL 18.4. A aplicação não tenta criar ou alterar tabelas.
+Na Neon o Django usa `search_path=pg_catalog,pi4,pg_temp`. A auditoria administrativa é obrigatória nesse destino. Em ambiente local, ativar `PI4_ADMIN_AUDIT_ENABLED=true` depois de instalar a migration 005. Cada evento guarda apenas o ator, entidade, operação e nomes de campos na mesma transação da mutação. Uma falha de persistência do evento reverte a operação. O Django não executa DDL.
 
-O seed autorizado da Neon development pede a palavra-passe por entrada oculta, valida o projeto e a branch no servidor e nunca altera contas existentes incompatíveis:
+O seed autorizado da Neon development pede a palavra-passe por entrada oculta e valida o projeto e a branch no servidor. A clínica sintética deve existir previamente, pois o runtime só tem leitura sobre clínicas. O seed recusa contas existentes incompatíveis.
 
 ~~~powershell
 .\.venv\Scripts\python.exe manage.py seed_neon_development --confirm-branch br-icy-hall-bjuudymk

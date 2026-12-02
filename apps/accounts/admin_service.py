@@ -10,6 +10,7 @@ from apps.accounts.auth_service import hash_legacy_password
 from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
+from apps.core.admin_audit import record_admin_event
 
 
 ROLE_ADMIN = "ADMIN"
@@ -186,7 +187,7 @@ def _apply_relations(user, role, clinic, permissions):
         ClinicMembership.objects.update_or_create(user=user, defaults={"clinic": clinic})
 
 
-def create_user(payload):
+def create_user(payload, *, actor_id, entity_type="USER"):
     if not isinstance(payload, dict):
         raise AdminOperationError("invalid_body", "Pedido inválido.")
     allowed = {"email", "displayName", "password", "role", "permissions", "clinicId"}
@@ -221,6 +222,14 @@ def create_user(payload):
                 created_at=timezone.now(),
             )
             _apply_relations(user, role, clinic, permissions)
+            fields = ["email", "display_name", "active"]
+            if entity_type == "USER":
+                fields.append("role_code")
+            if role == ROLE_COLLABORATOR:
+                fields.extend(["can_create_orders", "can_create_works"])
+            if clinic is not None:
+                fields.append("clinic_id")
+            record_admin_event(actor_id, entity_type, user.id, "CREATE", fields)
     except IntegrityError:
         raise AdminOperationError(
             "duplicate_email", "Já existe uma conta com este email.", status=409
@@ -228,7 +237,7 @@ def create_user(payload):
     return user
 
 
-def update_user(user_id, payload, *, required_role=None, rejected_role=None):
+def update_user(user_id, payload, *, actor_id, required_role=None, rejected_role=None):
     if not isinstance(payload, dict) or not payload:
         raise AdminOperationError("invalid_body", "Pedido inválido.")
     allowed = {"email", "displayName", "role", "active", "permissions", "clinicId"}
@@ -285,6 +294,23 @@ def update_user(user_id, payload, *, required_role=None, rejected_role=None):
             or (role == ROLE_COLLABORATOR and permissions != old_permissions)
             or (role == ROLE_CLINIC and str(clinic.id) != old_clinic_id)
         )
+        entity_type = "COLLABORATOR" if required_role == ROLE_COLLABORATOR else "USER"
+        profile_fields = [
+            field
+            for field, value in (("email", email), ("display_name", display_name))
+            if getattr(user, field) != value
+        ]
+        active_changed = active != user.active
+        clinic_changed = (str(clinic.id) if clinic is not None else None) != old_clinic_id
+        permission_fields = [
+            field
+            for key, field in (
+                ("canCreateOrders", "can_create_orders"),
+                ("canCreateWorks", "can_create_works"),
+            )
+            if (role == ROLE_COLLABORATOR) != (old_role == ROLE_COLLABORATOR)
+            or (role == ROLE_COLLABORATOR and permissions[key] != old_permissions[key])
+        ]
         user.email = email
         user.display_name = display_name
         user.active = active
@@ -296,11 +322,30 @@ def update_user(user_id, payload, *, required_role=None, rejected_role=None):
                 "duplicate_email", "Já existe uma conta com este email.", status=409
             ) from None
         if security_changed:
-            _revoke_sessions(user)
+            if _revoke_sessions(user):
+                record_admin_event(actor_id, entity_type, user.id, "SESSIONS_REVOKE")
+        if profile_fields:
+            record_admin_event(actor_id, entity_type, user.id, "UPDATE", profile_fields)
+        if active_changed:
+            record_admin_event(
+                actor_id, entity_type, user.id, "ACTIVATE" if active else "DEACTIVATE", ["active"]
+            )
+        if role != old_role:
+            fields = ["role_code", *permission_fields]
+            if clinic_changed:
+                fields.append("clinic_id")
+            record_admin_event(actor_id, "USER", user.id, "ROLE_CHANGE", fields)
+            if rejected_role == ROLE_COLLABORATOR:
+                record_admin_event(actor_id, "COLLABORATOR", user.id, "CREATE", permission_fields)
+        else:
+            if permission_fields:
+                record_admin_event(actor_id, entity_type, user.id, "PERMISSIONS_CHANGE", permission_fields)
+            if clinic_changed:
+                record_admin_event(actor_id, "USER", user.id, "CLINIC_ASSOCIATIONS_CHANGE", ["clinic_id"])
     return user
 
 
-def reset_password(user_id, password):
+def reset_password(user_id, password, *, actor_id):
     password = validate_password(password)
     with transaction.atomic():
         try:
@@ -310,14 +355,18 @@ def reset_password(user_id, password):
         user.password_hash = hash_legacy_password(password)
         user.save(update_fields=["password_hash"])
         revoked = _revoke_sessions(user)
+        record_admin_event(actor_id, "USER", user.id, "PASSWORD_RESET")
+        if revoked:
+            record_admin_event(actor_id, "USER", user.id, "SESSIONS_REVOKE")
     return user, revoked
 
 
-def revoke_user_sessions(user_id):
+def revoke_user_sessions(user_id, *, actor_id):
     with transaction.atomic():
         try:
             user = PI4User.objects.select_for_update().get(id=user_id)
         except PI4User.DoesNotExist:
             raise AdminOperationError("not_found", "Utilizador não encontrado.", status=404) from None
         revoked = _revoke_sessions(user)
+        record_admin_event(actor_id, "USER", user.id, "SESSIONS_REVOKE")
     return user, revoked

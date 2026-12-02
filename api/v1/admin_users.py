@@ -1,6 +1,8 @@
 import json
+import logging
 import uuid
 
+from django.db import DatabaseError
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
@@ -20,8 +22,11 @@ from apps.accounts.authentication import PI4TokenAuthentication
 from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
+from apps.core.admin_audit import AdminAuditUnavailable
 
 from .auth import COOKIE_NAME
+
+logger = logging.getLogger(__name__)
 
 
 def _error(code, message, status):
@@ -123,19 +128,25 @@ def _operation(callable_):
     try:
         return callable_()
     except AdminOperationError as exc:
+        logger.info("Operação administrativa rejeitada", extra={"admin_error_code": exc.code})
         return _error(exc.code, exc.message, exc.status)
+    except AdminAuditUnavailable:
+        return _error("audit_unavailable", "A operação foi revertida porque a auditoria está indisponível.", 503)
+    except DatabaseError:
+        logger.error("Erro de base de dados numa operação administrativa")
+        return _error("database_unavailable", "Base de dados temporariamente indisponível.", 503)
 
 
 @csrf_protect
 @require_http_methods(["GET", "POST"])
 def users(request):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
 
     if request.method == "POST":
         def create():
-            user = create_user(_parse_body(request))
+            user = create_user(_parse_body(request), actor_id=actor.id)
             return JsonResponse({"data": {"user": _serialize(_user_query().get(id=user.id))}}, status=201)
         return _operation(create)
 
@@ -169,7 +180,7 @@ def users(request):
 @csrf_protect
 @require_http_methods(["GET", "PATCH"])
 def user_detail(request, user_id):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
     parsed_id = _uuid(user_id)
@@ -179,7 +190,7 @@ def user_detail(request, user_id):
                 {
                     "data": {
                         "user": _serialize(
-                            _user_query().get(id=update_user(parsed_id, _parse_body(request)).id)
+                            _user_query().get(id=update_user(parsed_id, _parse_body(request), actor_id=actor.id).id)
                         )
                     }
                 }
@@ -195,7 +206,7 @@ def user_detail(request, user_id):
 @csrf_protect
 @require_http_methods(["POST"])
 def user_password(request, user_id):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
     parsed_id = _uuid(user_id)
@@ -204,7 +215,7 @@ def user_password(request, user_id):
         body = _parse_body(request)
         if set(body) != {"password"}:
             raise AdminOperationError("invalid_body", "Pedido inválido.")
-        _, revoked = reset_password(parsed_id, body["password"])
+        _, revoked = reset_password(parsed_id, body["password"], actor_id=actor.id)
         return JsonResponse({"data": {"sessionsRevoked": revoked}})
 
     return _operation(reset)
@@ -213,7 +224,7 @@ def user_password(request, user_id):
 @csrf_protect
 @require_http_methods(["POST"])
 def user_sessions(request, user_id):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
     parsed_id = _uuid(user_id)
@@ -222,7 +233,7 @@ def user_sessions(request, user_id):
         body = _parse_body(request)
         if body:
             raise AdminOperationError("invalid_body", "Pedido inválido.")
-        _, revoked = revoke_user_sessions(parsed_id)
+        _, revoked = revoke_user_sessions(parsed_id, actor_id=actor.id)
         return JsonResponse({"data": {"sessionsRevoked": revoked}})
 
     return _operation(revoke)

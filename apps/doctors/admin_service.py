@@ -7,6 +7,7 @@ from django.utils import timezone
 
 from apps.accounts.admin_service import AdminOperationError
 from apps.clinics.models import Clinic
+from apps.core.admin_audit import record_admin_event
 from apps.doctors.models import Doctor, DoctorClinic
 
 
@@ -85,19 +86,22 @@ def _ensure_unique_license(license_number, exclude_id=None):
 
 def _apply_clinics(doctor, clinics):
     if clinics is None:
-        return
+        return False
     desired = {clinic.id: clinic for clinic in clinics}
     existing = {
         association.clinic_id: association
         for association in DoctorClinic.objects.select_for_update().filter(doctor=doctor)
     }
+    changed = False
     for clinic_id, association in existing.items():
         should_be_active = clinic_id in desired
         if association.active != should_be_active:
+            changed = True
             association.active = should_be_active
             association.save(update_fields=["active"])
     for clinic_id, clinic in desired.items():
         if clinic_id not in existing:
+            changed = True
             DoctorClinic.objects.create(
                 id=uuid.uuid4(),
                 doctor=doctor,
@@ -105,9 +109,10 @@ def _apply_clinics(doctor, clinics):
                 active=True,
                 created_at=timezone.now(),
             )
+    return changed
 
 
-def create_doctor(payload):
+def create_doctor(payload, *, actor_id):
     if not isinstance(payload, dict):
         raise AdminOperationError("invalid_body", "Pedido inválido.")
     allowed = {
@@ -125,7 +130,10 @@ def create_doctor(payload):
         with transaction.atomic():
             _ensure_unique_license(values["license_number"])
             doctor = Doctor.objects.create(id=uuid.uuid4(), created_at=timezone.now(), **values)
-            _apply_clinics(doctor, clinics)
+            fields = list(values)
+            if _apply_clinics(doctor, clinics):
+                fields.append("clinic_ids")
+            record_admin_event(actor_id, "DOCTOR", doctor.id, "CREATE", fields)
     except IntegrityError:
         raise AdminOperationError(
             "duplicate_doctor", "Já existe um médico com estes dados.", status=409
@@ -133,7 +141,7 @@ def create_doctor(payload):
     return doctor
 
 
-def update_doctor(doctor_id, payload):
+def update_doctor(doctor_id, payload, *, actor_id):
     if not isinstance(payload, dict) or not payload:
         raise AdminOperationError("invalid_body", "Pedido inválido.")
     allowed = {
@@ -160,13 +168,23 @@ def update_doctor(doctor_id, payload):
         if not values["active"]:
             clinics = []
         _ensure_unique_license(values["license_number"], doctor.id)
+        profile_fields = [
+            field for field in values if field != "active" and values[field] != current[field]
+        ]
         for field, value in values.items():
             setattr(doctor, field, value)
         try:
             doctor.save(update_fields=list(values))
-            _apply_clinics(doctor, clinics)
+            clinics_changed = _apply_clinics(doctor, clinics)
         except IntegrityError:
             raise AdminOperationError(
                 "duplicate_doctor", "Já existe um médico com estes dados.", status=409
             ) from None
+        if profile_fields:
+            record_admin_event(actor_id, "DOCTOR", doctor.id, "UPDATE", profile_fields)
+        if values["active"] != current["active"]:
+            operation = "ACTIVATE" if values["active"] else "DEACTIVATE"
+            record_admin_event(actor_id, "DOCTOR", doctor.id, operation, ["active"])
+        if clinics_changed:
+            record_admin_event(actor_id, "DOCTOR", doctor.id, "CLINIC_ASSOCIATIONS_CHANGE", ["clinic_ids"])
     return doctor

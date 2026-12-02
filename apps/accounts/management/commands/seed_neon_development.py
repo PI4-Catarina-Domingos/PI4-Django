@@ -44,22 +44,20 @@ class Command(BaseCommand):
         verified = []
         with transaction.atomic(), connection.cursor() as cursor:
             cursor.execute(
-                """SELECT current_database(), current_schema(),
+                """SELECT current_database(), 'pi4' = ANY(current_schemas(false)),
                 current_setting('neon.project_id', true),
                 current_setting('neon.branch_id', true)"""
             )
-            if cursor.fetchone() != ("neondb", "pi4", PROJECT_ID, BRANCH_ID):
+            if cursor.fetchone() != ("neondb", True, PROJECT_ID, BRANCH_ID):
                 raise CommandError("A ligação não corresponde à branch development autorizada.")
             cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [412026, 18])
 
             clinics = list(Clinic.objects.filter(name=CLINIC_NAME).order_by("id"))
             if clinics and [item.id for item in clinics] != [CLINIC_ID]:
                 raise CommandError("Existe uma clínica de teste incompatível.")
-            clinic, _ = Clinic.objects.get_or_create(
-                id=CLINIC_ID, defaults={"name": CLINIC_NAME}
-            )
-            if clinic.name != CLINIC_NAME:
-                raise CommandError("O identificador da clínica de teste está ocupado.")
+            if not clinics:
+                raise CommandError("A clínica sintética deve ser preparada pelo owner antes do seed.")
+            clinic = clinics[0]
 
             for email, display_name, role in ACCOUNTS:
                 user = PI4User.objects.filter(email=email).first()

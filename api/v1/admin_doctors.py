@@ -1,4 +1,3 @@
-from django.db import DatabaseError
 from django.db.models import Q
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_protect
@@ -9,7 +8,7 @@ from apps.clinics.models import Clinic
 from apps.doctors.admin_service import create_doctor, update_doctor
 from apps.doctors.models import Doctor
 
-from .admin_users import _admin, _error, _parse_body, _uuid
+from .admin_users import _admin, _error, _operation, _parse_body, _uuid
 
 
 def _doctor_query():
@@ -49,29 +48,16 @@ def _clinics():
     ]
 
 
-def _operation(callable_):
-    try:
-        return callable_()
-    except AdminOperationError as exc:
-        return _error(exc.code, exc.message, exc.status)
-    except DatabaseError:
-        return _error(
-            "doctors_unavailable",
-            "O módulo de médicos aguarda a aplicação das migrations autorizadas.",
-            503,
-        )
-
-
 @csrf_protect
 @require_http_methods(["GET", "POST"])
 def doctors(request):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
 
     if request.method == "POST":
         def create():
-            doctor = create_doctor(_parse_body(request))
+            doctor = create_doctor(_parse_body(request), actor_id=actor.id)
             item = _doctor_query().get(id=doctor.id)
             return JsonResponse({"data": {"doctor": _serialize(item)}}, status=201)
 
@@ -123,14 +109,14 @@ def doctors(request):
 @csrf_protect
 @require_http_methods(["GET", "PATCH"])
 def doctor_detail(request, doctor_id):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
     parsed_id = _uuid(doctor_id)
 
     if request.method == "PATCH":
         def update():
-            doctor = update_doctor(parsed_id, _parse_body(request))
+            doctor = update_doctor(parsed_id, _parse_body(request), actor_id=actor.id)
             item = _doctor_query().get(id=doctor.id)
             return JsonResponse({"data": {"doctor": _serialize(item)}})
 

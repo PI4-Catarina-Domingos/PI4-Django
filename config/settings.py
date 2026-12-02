@@ -54,6 +54,9 @@ ASGI_APPLICATION = "config.asgi.application"
 
 PI4_DB_TARGET = os.environ.get("PI4_DB_TARGET", "local")
 PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
+PI4_ADMIN_AUDIT_ENABLED = (
+    PI4_DB_TARGET == "neon" or os.environ.get("PI4_ADMIN_AUDIT_ENABLED") == "true"
+)
 DATABASES = {"default": database_for_target(os.environ, PI4_DB_TARGET, DB_SCHEMA)}
 TEST_RUNNER = "config.test_runner.IsolatedTestRunner"
 

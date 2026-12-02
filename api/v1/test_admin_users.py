@@ -4,10 +4,10 @@ import uuid
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import Client, SimpleTestCase, TransactionTestCase
+from django.test import Client, SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from apps.accounts.admin_service import _lock_active_administrators
@@ -19,6 +19,7 @@ from apps.accounts.auth_service import (
 from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
+from apps.core.admin_audit import AdminAuditEvent
 from apps.doctors.models import Doctor, DoctorClinic
 
 
@@ -36,6 +37,7 @@ class UnmanagedTablesMixin:
         Doctor,
         DoctorClinic,
         AuthSession,
+        AdminAuditEvent,
     )
 
     @classmethod
@@ -53,6 +55,7 @@ class UnmanagedTablesMixin:
         super().tearDownClass()
 
 
+@override_settings(PI4_ADMIN_AUDIT_ENABLED=True)
 class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
     reset_sequences = False
 
@@ -93,6 +96,38 @@ class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
             content_type="application/json",
             **headers,
         )
+
+    def test_audit_records_actor_operation_and_changed_field_names(self):
+        target = self.make_user("audit-target@example.test", "COLLABORATOR")
+        response = self.request(
+            "patch",
+            f"/api/v1/admin/collaborators/{target.id}",
+            {"account": {"displayName": "Novo nome"}, "permissions": {"canCreateWorks": True}},
+        )
+        self.assertEqual(response.status_code, 200)
+        events = AdminAuditEvent.objects.filter(entity_id=target.id).order_by("operation")
+        self.assertEqual(
+            list(events.values_list("actor_user_id", "entity_type", "operation", "changed_fields")),
+            [
+                (self.admin.id, "COLLABORATOR", "PERMISSIONS_CHANGE", ["can_create_works"]),
+                (self.admin.id, "COLLABORATOR", "UPDATE", ["display_name"]),
+            ],
+        )
+
+    def test_audit_failure_rolls_back_mutation_and_reports_unavailable(self):
+        target = self.make_user("audit-rollback@example.test", "COLLABORATOR")
+        with patch.object(AdminAuditEvent.objects, "create", side_effect=DatabaseError), self.assertLogs(
+            "apps.core.admin_audit", level="ERROR"
+        ):
+            response = self.request(
+                "patch", f"/api/v1/admin/users/{target.id}", {"displayName": "Não persistir"}
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "audit_unavailable")
+        previous_name = target.display_name
+        target.refresh_from_db()
+        self.assertEqual(target.display_name, previous_name)
+        self.assertFalse(AdminAuditEvent.objects.exists())
 
     def test_admin_lists_users_without_sensitive_fields(self):
         response = self.client.get("/api/v1/admin/users")

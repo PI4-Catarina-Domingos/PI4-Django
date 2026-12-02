@@ -5,6 +5,9 @@ from django.db import OperationalError
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 
+NEON_DEVELOPMENT_BRANCH = "br-icy-hall-bjuudymk"
+NEON_RUNTIME_ROLE = "pi4_runtime_development"
+
 
 def database_for_target(env, target, schema):
     if target == "test":
@@ -36,14 +39,10 @@ def database_for_target(env, target, schema):
     if target != "neon":
         raise ImproperlyConfigured("PI4_DB_TARGET deve ser local, neon ou test.")
 
-    if schema != "pi4" or not re.fullmatch(
-        r"br-[a-z0-9-]+", env.get("PI4_NEON_BRANCH_ID", "")
-    ):
-        raise ImproperlyConfigured("Neon exige schema pi4 e PI4_NEON_BRANCH_ID explícito.")
+    if schema != "pi4" or env.get("PI4_NEON_BRANCH_ID") != NEON_DEVELOPMENT_BRANCH:
+        raise ImproperlyConfigured("Neon exige schema pi4 e a branch development autorizada.")
 
-    # O Django prefere a credencial mínima de runtime. NEON_DATABASE_URL fica
-    # reservada ao owner/migrador e é apenas fallback durante a transição.
-    dsn = env.get("NEON_RUNTIME_DATABASE_URL") or env.get("NEON_DATABASE_URL", "")
+    dsn = env.get("NEON_RUNTIME_DATABASE_URL", "")
     if not dsn.startswith(("postgresql://", "postgres://")):
         raise ImproperlyConfigured(
             "Configure NEON_RUNTIME_DATABASE_URL com o URI direto da Neon."
@@ -51,7 +50,7 @@ def database_for_target(env, target, schema):
     try:
         parts = conninfo_to_dict(dsn)
     except ProgrammingError:
-        raise ImproperlyConfigured("NEON_DATABASE_URL inválida.") from None
+        raise ImproperlyConfigured("NEON_RUNTIME_DATABASE_URL inválida.") from None
 
     host = parts.get("host", "")
     allowed = {"host", "port", "dbname", "user", "password", "sslmode", "channel_binding"}
@@ -61,18 +60,19 @@ def database_for_target(env, target, schema):
         or host.split(".", 1)[0].endswith("-pooler")
         or parts.get("dbname") != "neondb"
         or parts.get("port", "5432") != "5432"
-        or not parts.get("user")
+        or parts.get("user") != NEON_RUNTIME_ROLE
         or not parts.get("password")
         or parts.get("sslmode", "require") not in {"require", "verify-full"}
         or parts.get("channel_binding", "require") != "require"
     ):
         raise ImproperlyConfigured(
-            "Neon exige um URI direto e seguro para neondb, com credenciais."
+            "Neon exige um URI direto e seguro para neondb com o role runtime development."
         )
 
     read_only = env.get("PI4_NEON_READ_ONLY", "true").lower()
     if read_only not in {"true", "false"}:
         raise ImproperlyConfigured("PI4_NEON_READ_ONLY deve ser true ou false.")
+    options["options"] = "-c search_path=pg_catalog,pi4,pg_temp"
     if read_only == "true":
         options["options"] += " -c default_transaction_read_only=on"
 
@@ -102,9 +102,10 @@ def check_neon_connection(sender, connection, **kwargs):
 
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT current_database(), current_schema(), current_setting('neon.branch_id', true)"
+            "SELECT current_database(), current_setting('neon.branch_id', true), "
+            "current_user, has_schema_privilege(to_regnamespace('pi4'), 'USAGE')"
         )
         target = cursor.fetchone()
-    if target != ("neondb", "pi4", settings.PI4_NEON_BRANCH_ID):
+    if target != ("neondb", settings.PI4_NEON_BRANCH_ID, NEON_RUNTIME_ROLE, True):
         connection.close()
-        raise OperationalError("A ligação Neon não corresponde à branch esperada.")
+        raise OperationalError("A ligação Neon não corresponde à branch, schema e role esperados.")

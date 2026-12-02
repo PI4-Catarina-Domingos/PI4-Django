@@ -61,7 +61,7 @@ def _available_accounts():
     ]
 
 
-def _create_payload(body):
+def _create_payload(body, *, actor_id):
     if set(body) - {"account", "permissions"}:
         raise AdminOperationError("unknown_field", "O pedido contém campos desconhecidos.")
     account = body.get("account")
@@ -77,6 +77,7 @@ def _create_payload(body):
         user = update_user(
             _uuid(account["userId"]),
             {"role": ROLE_COLLABORATOR, "permissions": permissions},
+            actor_id=actor_id,
             rejected_role=ROLE_COLLABORATOR,
         )
     else:
@@ -87,7 +88,9 @@ def _create_payload(body):
                 **account,
                 "role": ROLE_COLLABORATOR,
                 "permissions": permissions,
-            }
+            },
+            actor_id=actor_id,
+            entity_type="COLLABORATOR",
         )
     return user
 
@@ -115,13 +118,13 @@ def _update_payload(body):
 @csrf_protect
 @require_http_methods(["GET", "POST"])
 def collaborators(request):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
 
     if request.method == "POST":
         def create():
-            user = _create_payload(_parse_body(request))
+            user = _create_payload(_parse_body(request), actor_id=actor.id)
             item = _collaborator_query().get(id=user.id)
             return JsonResponse(
                 {"data": {"collaborator": _serialize_collaborator(item)}},
@@ -171,7 +174,7 @@ def collaborators(request):
 @csrf_protect
 @require_http_methods(["GET", "PATCH"])
 def collaborator_detail(request, collaborator_id):
-    _, denied = _admin(request)
+    actor, denied = _admin(request)
     if denied:
         return denied
     parsed_id = _uuid(collaborator_id)
@@ -181,6 +184,7 @@ def collaborator_detail(request, collaborator_id):
             user = update_user(
                 parsed_id,
                 _update_payload(_parse_body(request)),
+                actor_id=actor.id,
                 required_role=ROLE_COLLABORATOR,
             )
             item = _collaborator_query().get(id=user.id)

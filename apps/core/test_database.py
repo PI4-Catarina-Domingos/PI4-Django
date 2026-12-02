@@ -5,15 +5,15 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError
 from django.test import SimpleTestCase, override_settings
 
-from config.database import check_neon_connection, database_for_target
+from config.database import NEON_DEVELOPMENT_BRANCH, NEON_RUNTIME_ROLE, check_neon_connection, database_for_target
 from config.test_runner import IsolatedTestRunner
 
 
 class DatabaseTargetTests(SimpleTestCase):
     def setUp(self):
         self.env = {
-            "NEON_DATABASE_URL": "postgresql://sample:fixture@ep-example.example.neon.tech/neondb?sslmode=require",
-            "PI4_NEON_BRANCH_ID": "br-synthetic",
+            "NEON_RUNTIME_DATABASE_URL": f"postgresql://{NEON_RUNTIME_ROLE}:fixture@ep-example.example.neon.tech/neondb?sslmode=require",
+            "PI4_NEON_BRANCH_ID": NEON_DEVELOPMENT_BRANCH,
             "PI4_NEON_CA_FILE": "/ca/public.pem",
         }
 
@@ -40,17 +40,22 @@ class DatabaseTargetTests(SimpleTestCase):
         config = database_for_target(
             {**self.env, "PI4_NEON_READ_ONLY": "false"}, "neon", "pi4"
         )
-        self.assertEqual(config["OPTIONS"]["options"], "-c search_path=pi4,public")
+        self.assertEqual(config["OPTIONS"]["options"], "-c search_path=pg_catalog,pi4,pg_temp")
 
-    def test_neon_prefers_runtime_credential_over_owner_fallback(self):
-        runtime = self.env["NEON_DATABASE_URL"].replace("sample:", "runtime:")
-        config = database_for_target(
-            {**self.env, "NEON_RUNTIME_DATABASE_URL": runtime}, "neon", "pi4"
-        )
-        self.assertEqual(config["USER"], "runtime")
+    def test_neon_never_falls_back_to_owner(self):
+        runtime = self.env["NEON_RUNTIME_DATABASE_URL"]
+        owner = runtime.replace(f"{NEON_RUNTIME_ROLE}:", "neondb_owner:")
+        for invalid in ("", owner):
+            with self.subTest(runtime_present=bool(invalid)), self.assertRaises(ImproperlyConfigured):
+                database_for_target(
+                    {**self.env, "NEON_DATABASE_URL": owner, "NEON_RUNTIME_DATABASE_URL": invalid},
+                    "neon",
+                    "pi4",
+                )
+        self.assertEqual(database_for_target(self.env, "neon", "pi4")["USER"], NEON_RUNTIME_ROLE)
 
     def test_neon_rejects_pooler_wrong_database_tls_downgrade_and_url_overrides(self):
-        url = self.env["NEON_DATABASE_URL"]
+        url = self.env["NEON_RUNTIME_DATABASE_URL"]
         for invalid in (
             url.replace("ep-example.", "ep-example-pooler."),
             url.replace("/neondb?", "/other?"),
@@ -58,7 +63,7 @@ class DatabaseTargetTests(SimpleTestCase):
             url + "&options=unsafe-override",
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ImproperlyConfigured):
-                database_for_target({**self.env, "NEON_DATABASE_URL": invalid}, "neon", "pi4")
+                database_for_target({**self.env, "NEON_RUNTIME_DATABASE_URL": invalid}, "neon", "pi4")
 
     def test_neon_requires_explicit_branch_and_production_is_reserved(self):
         with self.assertRaises(ImproperlyConfigured):
@@ -66,15 +71,19 @@ class DatabaseTargetTests(SimpleTestCase):
         with self.assertRaises(ImproperlyConfigured):
             database_for_target(self.env, "production", "pi4")
 
-    @override_settings(PI4_NEON_BRANCH_ID="br-synthetic")
-    def test_branch_guard_rejects_another_branch_and_closes_connection(self):
-        connection = MagicMock(alias="default")
-        cursor = connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("neondb", "pi4", "br-other")
-
-        with self.assertRaises(OperationalError):
-            check_neon_connection(None, connection)
-        connection.close.assert_called_once()
+    @override_settings(PI4_NEON_BRANCH_ID=NEON_DEVELOPMENT_BRANCH)
+    def test_connection_guard_requires_branch_schema_and_runtime_identity(self):
+        for branch, role, schema in (
+            ("br-other", NEON_RUNTIME_ROLE, True),
+            (NEON_DEVELOPMENT_BRANCH, "neondb_owner", True),
+            (NEON_DEVELOPMENT_BRANCH, NEON_RUNTIME_ROLE, False),
+        ):
+            connection = MagicMock(alias="default")
+            cursor = connection.cursor.return_value.__enter__.return_value
+            cursor.fetchone.return_value = ("neondb", branch, role, schema)
+            with self.assertRaises(OperationalError):
+                check_neon_connection(None, connection)
+            connection.close.assert_called_once()
 
     def test_runner_refuses_a_postgres_database_before_django_sets_it_up(self):
         postgres = database_for_target(self.env, "neon", "pi4")
