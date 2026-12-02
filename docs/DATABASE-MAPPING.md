@@ -76,5 +76,6 @@ Os nomes e hashes correspondem aos scripts disponíveis no repositório observad
 
 - A conta está em users; o perfil base disponível é email, nome de apresentação, estado ativo e data de criação. A role fica em user_roles; a membership de clínica, se existir, em clinic_memberships; as capacidades atuais de colaborador em collaborator_permissions.
 - Não há tabela de perfil de colaborador com dados de RH/contacto adicionais.
-- Não há tabela doctors, nem FK para médicos. orders.doctor_name é texto obrigatório com check de tamanho. Não foi convertido numa entidade.
+- O inventário original não continha tabelas de médicos. Os modelos Django e a API prepararam `doctors` e `doctor_clinics`, mas a existência física destas tabelas no destino deve ser confirmada antes da execução em produção.
+- `orders.doctor_name` continua a ser texto obrigatório com check de tamanho e não deve ser presumido como chave persistida de médico.
 - Não há dados de sessão Django, grupos/permissões Django ou tabelas de autenticação do Django. auth_sessions é a tabela própria da API Express.

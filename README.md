@@ -81,7 +81,7 @@ O endpoint executa apenas SELECT 1; se a base estiver indisponível, responde HT
 - apps/catalog/: tipos de trabalho e etapas de catálogo.
 - apps/orders/: encomendas, trabalhos e snapshots de etapas.
 - apps/collaborators/: tabela existente de permissões de colaborador.
-- apps/doctors/: módulo preparado, sem modelo porque o schema não contém entidade de médicos.
+- apps/doctors/: entidades de médicos e respetivas associações a clínicas.
 - apps/core/: registo de migrações SQL já aplicado.
 - api/v1/: endpoint inicial de saúde.
 - docs/: inventário, ERD e correspondência de tabelas/modelos.

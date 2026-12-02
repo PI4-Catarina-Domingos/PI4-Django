@@ -98,6 +98,26 @@ class ClinicProfileApiTests(TransactionTestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_clinic_routes_reject_missing_or_non_clinic_bearer(self):
+        missing = self.client.get("/api/v1/mobile/clinic/doctors")
+        self.assertEqual(missing.status_code, 401)
+
+        collaborator = PI4User.objects.create(
+            id=uuid.uuid4(),
+            email="collaborator.profile@example.test",
+            display_name="Colaborador",
+            password_hash=hash_legacy_password("Synthetic!Password2026"),
+            active=True,
+            created_at=timezone.now(),
+        )
+        UserRole.objects.create(user=collaborator, role_code="COLLABORATOR")
+        _, collaborator_token = create_session(collaborator, mobile=True)
+        denied = self.client.get(
+            "/api/v1/mobile/clinic/doctors",
+            HTTP_AUTHORIZATION=f"Bearer {collaborator_token}",
+        )
+        self.assertEqual(denied.status_code, 403)
+
     def test_patients_are_derived_from_orders_without_demo_data(self):
         now = timezone.now()
         Order.objects.create(
