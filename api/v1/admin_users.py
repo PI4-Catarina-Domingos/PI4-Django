@@ -1,0 +1,228 @@
+import json
+import uuid
+
+from django.db.models import Q
+from django.http import JsonResponse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_http_methods
+from rest_framework.exceptions import AuthenticationFailed
+
+from apps.accounts.admin_service import (
+    AdminOperationError,
+    create_user,
+    reset_password,
+    revoke_user_sessions,
+    update_user,
+)
+from apps.accounts.auth_service import is_mobile_token
+from apps.accounts.authentication import PI4TokenAuthentication
+from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
+from apps.clinics.models import Clinic
+from apps.collaborators.models import CollaboratorPermission
+
+from .auth import COOKIE_NAME
+
+
+def _error(code, message, status):
+    return JsonResponse({"error": {"code": code, "message": message}}, status=status)
+
+
+def _parse_body(request):
+    if len(request.body) > 65536:
+        raise AdminOperationError("body_too_large", "Pedido demasiado grande.", status=413)
+    try:
+        body = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise AdminOperationError("invalid_body", "Pedido inválido.") from None
+    if not isinstance(body, dict):
+        raise AdminOperationError("invalid_body", "Pedido inválido.")
+    return body
+
+
+def _admin(request):
+    raw_token = request.COOKIES.get(COOKIE_NAME)
+    if not raw_token or is_mobile_token(raw_token):
+        return None, _error("unauthenticated", "Autenticação necessária.", 401)
+
+    class CookieRequest:
+        headers = {"Authorization": f"Bearer {raw_token}"}
+
+    try:
+        result = PI4TokenAuthentication().authenticate(CookieRequest())
+    except AuthenticationFailed:
+        return None, _error("unauthenticated", "Sessão inválida ou expirada.", 401)
+    if result is None:
+        return None, _error("unauthenticated", "Autenticação necessária.", 401)
+    actor, _ = result
+    if actor.role != "ADMIN":
+        return None, _error("forbidden", "Operação reservada a administradores.", 403)
+    return actor, None
+
+
+def _user_query():
+    return PI4User.objects.select_related(
+        "role", "clinic_membership__clinic", "collaborator_permissions"
+    )
+
+
+def _serialize(user):
+    try:
+        role = user.role.role_code
+    except UserRole.DoesNotExist:
+        role = None
+    try:
+        membership = user.clinic_membership
+        clinic = {"id": str(membership.clinic_id), "name": membership.clinic.name}
+    except ClinicMembership.DoesNotExist:
+        clinic = None
+    try:
+        permissions_row = user.collaborator_permissions
+        permissions = {
+            "canCreateOrders": permissions_row.can_create_orders,
+            "canCreateWorks": permissions_row.can_create_works,
+        }
+    except CollaboratorPermission.DoesNotExist:
+        permissions = {
+            "canCreateOrders": role == "ADMIN",
+            "canCreateWorks": role == "ADMIN",
+        }
+    active_sessions = AuthSession.objects.filter(
+        user=user,
+        revoked_at__isnull=True,
+        expires_at__gt=timezone.now(),
+    ).count()
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "displayName": user.display_name,
+        "active": user.active,
+        "createdAt": user.created_at.isoformat(),
+        "role": role,
+        "clinic": clinic,
+        "permissions": permissions,
+        "activeSessions": active_sessions,
+    }
+
+
+def _clinics():
+    return [
+        {"id": str(clinic.id), "name": clinic.name}
+        for clinic in Clinic.objects.order_by("name", "id")
+    ]
+
+
+def _uuid(value):
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        raise AdminOperationError("not_found", "Utilizador não encontrado.", status=404) from None
+
+
+def _operation(callable_):
+    try:
+        return callable_()
+    except AdminOperationError as exc:
+        return _error(exc.code, exc.message, exc.status)
+
+
+@csrf_protect
+@require_http_methods(["GET", "POST"])
+def users(request):
+    _, denied = _admin(request)
+    if denied:
+        return denied
+
+    if request.method == "POST":
+        def create():
+            user = create_user(_parse_body(request))
+            return JsonResponse({"data": {"user": _serialize(_user_query().get(id=user.id))}}, status=201)
+        return _operation(create)
+
+    queryset = _user_query().order_by("display_name", "email", "id")
+    query = request.GET.get("q", "").strip()
+    role = request.GET.get("role", "").strip().upper()
+    active = request.GET.get("active", "").strip().lower()
+    if len(query) > 200:
+        return _error("invalid_query", "Pesquisa inválida.", 400)
+    if query:
+        queryset = queryset.filter(Q(display_name__icontains=query) | Q(email__icontains=query))
+    if role:
+        if role not in {"ADMIN", "COLLABORATOR", "CLINIC"}:
+            return _error("invalid_role", "Role inválida.", 400)
+        queryset = queryset.filter(role__role_code=role)
+    if active:
+        if active not in {"true", "false"}:
+            return _error("invalid_active", "Estado inválido.", 400)
+        queryset = queryset.filter(active=active == "true")
+    items = list(queryset[:500])
+    totals = {
+        "all": PI4User.objects.count(),
+        "active": PI4User.objects.filter(active=True).count(),
+        "inactive": PI4User.objects.filter(active=False).count(),
+    }
+    return JsonResponse(
+        {"data": {"users": [_serialize(user) for user in items], "totals": totals, "clinics": _clinics()}}
+    )
+
+
+@csrf_protect
+@require_http_methods(["GET", "PATCH"])
+def user_detail(request, user_id):
+    _, denied = _admin(request)
+    if denied:
+        return denied
+    parsed_id = _uuid(user_id)
+    if request.method == "PATCH":
+        return _operation(
+            lambda: JsonResponse(
+                {
+                    "data": {
+                        "user": _serialize(
+                            _user_query().get(id=update_user(parsed_id, _parse_body(request)).id)
+                        )
+                    }
+                }
+            )
+        )
+    try:
+        user = _user_query().get(id=parsed_id)
+    except PI4User.DoesNotExist:
+        return _error("not_found", "Utilizador não encontrado.", 404)
+    return JsonResponse({"data": {"user": _serialize(user)}})
+
+
+@csrf_protect
+@require_http_methods(["POST"])
+def user_password(request, user_id):
+    _, denied = _admin(request)
+    if denied:
+        return denied
+    parsed_id = _uuid(user_id)
+
+    def reset():
+        body = _parse_body(request)
+        if set(body) != {"password"}:
+            raise AdminOperationError("invalid_body", "Pedido inválido.")
+        _, revoked = reset_password(parsed_id, body["password"])
+        return JsonResponse({"data": {"sessionsRevoked": revoked}})
+
+    return _operation(reset)
+
+
+@csrf_protect
+@require_http_methods(["POST"])
+def user_sessions(request, user_id):
+    _, denied = _admin(request)
+    if denied:
+        return denied
+    parsed_id = _uuid(user_id)
+
+    def revoke():
+        body = _parse_body(request)
+        if body:
+            raise AdminOperationError("invalid_body", "Pedido inválido.")
+        _, revoked = revoke_user_sessions(parsed_id)
+        return JsonResponse({"data": {"sessionsRevoked": revoked}})
+
+    return _operation(revoke)

@@ -1,7 +1,31 @@
 from django.urls import path
 
 from .health import health
+from .auth import csrf_token, login, current_session, logout
+from .mobile_auth import mobile_login, mobile_logout, mobile_session
+from .admin_users import user_detail, user_password, user_sessions, users
+from .admin_collaborators import collaborator_detail, collaborators
+from .admin_doctors import doctor_detail, doctors
 
 urlpatterns = [
     path("health", health, name="api-health"),
+    path("v1/auth/csrf", csrf_token, name="api-auth-csrf"),
+    path("v1/auth/login", login, name="api-auth-login"),
+    path("v1/auth/session", current_session, name="api-auth-session"),
+    path("v1/auth/logout", logout, name="api-auth-logout"),
+    path("v1/auth/mobile/login", mobile_login, name="api-mobile-login"),
+    path("v1/auth/mobile/session", mobile_session, name="api-mobile-session"),
+    path("v1/auth/mobile/logout", mobile_logout, name="api-mobile-logout"),
+    path("v1/admin/users", users, name="api-admin-users"),
+    path("v1/admin/users/<uuid:user_id>", user_detail, name="api-admin-user-detail"),
+    path("v1/admin/users/<uuid:user_id>/password", user_password, name="api-admin-user-password"),
+    path("v1/admin/users/<uuid:user_id>/sessions/revoke", user_sessions, name="api-admin-user-sessions"),
+    path("v1/admin/collaborators", collaborators, name="api-admin-collaborators"),
+    path(
+        "v1/admin/collaborators/<uuid:collaborator_id>",
+        collaborator_detail,
+        name="api-admin-collaborator-detail",
+    ),
+    path("v1/admin/doctors", doctors, name="api-admin-doctors"),
+    path("v1/admin/doctors/<uuid:doctor_id>", doctor_detail, name="api-admin-doctor-detail"),
 ]

@@ -1,21 +1,42 @@
+from django.conf import settings
 from django.db import DatabaseError, connection
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
-from rest_framework.response import Response
-from rest_framework import status
+from django.http import JsonResponse
+from django.views.decorators.http import require_safe
 
 
-@api_view(["GET"])
-@permission_classes([AllowAny])
+@require_safe
 def health(request):
     try:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            cursor.fetchone()
+            cursor.execute(
+                "SELECT current_database(), current_schema(), "
+                "current_setting('neon.branch_id', true)"
+            )
+            database_name, schema_name, branch_id = cursor.fetchone()
     except DatabaseError:
-        return Response(
+        return JsonResponse(
             {"status": "unavailable", "database": "down"},
-            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status=503,
         )
 
-    return Response({"status": "ok", "database": "up"})
+    if settings.PI4_DB_TARGET == "neon":
+        environment = "neon-development"
+        expected = ("neondb", settings.DB_SCHEMA, settings.PI4_NEON_BRANCH_ID)
+        if (database_name, schema_name, branch_id) != expected:
+            return JsonResponse(
+                {"status": "unavailable", "database": "down", "environment": "unknown"},
+                status=503,
+            )
+    elif settings.PI4_DB_TARGET == "local":
+        environment = "postgresql-local"
+        if database_name != settings.DATABASES["default"]["NAME"] or schema_name != settings.DB_SCHEMA:
+            return JsonResponse(
+                {"status": "unavailable", "database": "down", "environment": "unknown"},
+                status=503,
+            )
+    else:
+        environment = "isolated-test"
+
+    return JsonResponse(
+        {"status": "ok", "database": "up", "environment": environment}
+    )
