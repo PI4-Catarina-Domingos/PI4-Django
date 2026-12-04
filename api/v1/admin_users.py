@@ -2,6 +2,7 @@ import json
 import logging
 import uuid
 
+from django.conf import settings
 from django.db import DatabaseError
 from django.db.models import Q
 from django.http import JsonResponse
@@ -19,7 +20,7 @@ from apps.accounts.admin_service import (
 )
 from apps.accounts.auth_service import is_mobile_token
 from apps.accounts.authentication import PI4TokenAuthentication
-from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
+from apps.accounts.models import AdminUserSummary, AuthSession, ClinicMembership, PI4User, UserRole
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
 from apps.core.admin_audit import AdminAuditUnavailable
@@ -97,6 +98,21 @@ def _serialize(user):
         revoked_at__isnull=True,
         expires_at__gt=timezone.now(),
     ).count()
+    return _user_payload(user, role, clinic, permissions, active_sessions)
+
+
+def _serialize_summary(user):
+    clinic = None
+    if user.clinic_id is not None:
+        clinic = {"id": str(user.clinic_id), "name": user.clinic_name}
+    permissions = {
+        "canCreateOrders": user.can_create_orders,
+        "canCreateWorks": user.can_create_works,
+    }
+    return _user_payload(user, user.role_code, clinic, permissions, user.active_sessions)
+
+
+def _user_payload(user, role, clinic, permissions, active_sessions):
     return {
         "id": str(user.id),
         "email": user.email,
@@ -150,7 +166,9 @@ def users(request):
             return JsonResponse({"data": {"user": _serialize(_user_query().get(id=user.id))}}, status=201)
         return _operation(create)
 
-    queryset = _user_query().order_by("display_name", "email", "id")
+    use_view = settings.PI4_ABD_ADMIN_USERS_VIEW
+    queryset = AdminUserSummary.objects.all() if use_view else _user_query()
+    queryset = queryset.order_by("display_name", "email", "id")
     query = request.GET.get("q", "").strip()
     role = request.GET.get("role", "").strip().upper()
     active = request.GET.get("active", "").strip().lower()
@@ -161,20 +179,24 @@ def users(request):
     if role:
         if role not in {"ADMIN", "COLLABORATOR", "CLINIC"}:
             return _error("invalid_role", "Role inválida.", 400)
-        queryset = queryset.filter(role__role_code=role)
+        role_field = "role_code" if use_view else "role__role_code"
+        queryset = queryset.filter(**{role_field: role})
     if active:
         if active not in {"true", "false"}:
             return _error("invalid_active", "Estado inválido.", 400)
         queryset = queryset.filter(active=active == "true")
-    items = list(queryset[:500])
-    totals = {
-        "all": PI4User.objects.count(),
-        "active": PI4User.objects.filter(active=True).count(),
-        "inactive": PI4User.objects.filter(active=False).count(),
-    }
-    return JsonResponse(
-        {"data": {"users": [_serialize(user) for user in items], "totals": totals, "clinics": _clinics()}}
-    )
+
+    def list_users():
+        serialize = _serialize_summary if use_view else _serialize
+        items = [serialize(user) for user in queryset[:500]]
+        totals = {
+            "all": PI4User.objects.count(),
+            "active": PI4User.objects.filter(active=True).count(),
+            "inactive": PI4User.objects.filter(active=False).count(),
+        }
+        return JsonResponse({"data": {"users": items, "totals": totals, "clinics": _clinics()}})
+
+    return _operation(list_users) if use_view else list_users()
 
 
 @csrf_protect

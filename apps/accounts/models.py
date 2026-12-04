@@ -15,6 +15,25 @@ class PI4User(models.Model):
         app_label = "accounts"
 
 
+class AdminUserSummary(models.Model):
+    id = models.UUIDField(primary_key=True)
+    email = models.TextField()
+    display_name = models.TextField()
+    active = models.BooleanField()
+    created_at = models.DateTimeField()
+    role_code = models.TextField(null=True)
+    clinic_id = models.UUIDField(null=True)
+    clinic_name = models.TextField(null=True)
+    can_create_orders = models.BooleanField()
+    can_create_works = models.BooleanField()
+    active_sessions = models.BigIntegerField()
+
+    class Meta:
+        managed = False
+        db_table = "v_admin_users"
+        app_label = "accounts"
+
+
 class UserRole(models.Model):
     user = models.OneToOneField(
         "accounts.PI4User",

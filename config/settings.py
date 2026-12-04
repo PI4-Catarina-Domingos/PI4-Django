@@ -57,6 +57,9 @@ PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
 PI4_ADMIN_AUDIT_ENABLED = (
     PI4_DB_TARGET == "neon" or os.environ.get("PI4_ADMIN_AUDIT_ENABLED") == "true"
 )
+PI4_ABD_ADMIN_USERS_VIEW = (
+    PI4_DB_TARGET == "local" and os.environ.get("PI4_ABD_ADMIN_USERS_VIEW") == "true"
+)
 DATABASES = {"default": database_for_target(os.environ, PI4_DB_TARGET, DB_SCHEMA)}
 TEST_RUNNER = "config.test_runner.IsolatedTestRunner"
 
