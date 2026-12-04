@@ -151,7 +151,9 @@ class ProductionHttpScenarios:
                 with self.subTest(work_id=work_id, suffix=suffix):
                     self.assertEqual(self.client.get(f"{WORKS}/{work_id}{suffix}").status_code, 403)
         self.client.cookies.clear()
-        self.assertEqual(self.client.get(f"{WORKS}/{self.work.id}", **auth).status_code, 401)
+        unavailable = self.client.get(f"{WORKS}/{self.work.id}", **auth)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertEqual(unavailable.json()["error"]["code"], "PRODUCTION_NOT_CONFIGURED")
         self.web_cookie(self.admin)
         self.assertEqual(self.client.get(f"{WORKS}/{self.work.id}", **auth).status_code, 403)
 
@@ -168,7 +170,12 @@ class ProductionHttpScenarios:
         self.web_cookie(self.admin)
         url = f"{WORKS}/{self.work.id}"
         self.assertEqual(self.client.post(url, {"status": "AVAILABLE"}, content_type="application/json").status_code, 405)
-        self.assertEqual(self.client.post(f"{url}/execution-commands", {}, content_type="application/json").status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                f"{url}/execution-commands", {}, content_type="application/json",
+            ).status_code,
+            403,
+        )
         self.assertTrue(Work.objects.filter(pk=self.work.id).exists())
 
 

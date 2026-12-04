@@ -52,6 +52,22 @@ def install_existing_schema(port, password):
             client.execute((DATABASE_REPO / "migrations" / name).read_text(encoding="utf-8"))
 
 
+def install_isolated_workflow_schema(port, password):
+    credentials = {
+        "host": HOST, "port": port, "user": BOOTSTRAP_USER,
+        "password": password, "connect_timeout": 5,
+    }
+    with psycopg.connect(dbname=DATABASE, **credentials) as client:
+        client.execute(
+            (DATABASE_REPO / "proposals" / "2026-12-02-operational-executions.sql")
+            .read_text(encoding="utf-8")
+        )
+        client.execute(
+            (DATABASE_REPO / "scripts" / "operational-workflow-isolated-test.sql")
+            .read_text(encoding="utf-8")
+        )
+
+
 def exercise_http(port, password):
     sys.path.insert(0, str(ROOT))
     os.environ.update({
@@ -64,6 +80,7 @@ def exercise_http(port, password):
         "PI4_DB_PORT": str(port),
         "PI4_DB_USER": BOOTSTRAP_USER,
         "PI4_DB_PASSWORD": password,
+        "PI4_OPERATIONAL_WORKFLOW_ENABLED": "true",
     })
     import django
 
@@ -81,7 +98,16 @@ def exercise_http(port, password):
             if cursor.fetchone() != (DATABASE, "pi4", port):
                 raise RuntimeError("Destino do ensaio PostgreSQL não confirmado.")
         cases = unittest.defaultTestLoader.loadTestsFromTestCase(PostgreSQLCases)
-        return unittest.TextTestRunner(verbosity=2).run(cases).wasSuccessful()
+        base_ok = unittest.TextTestRunner(verbosity=2).run(cases).wasSuccessful()
+        if not base_ok:
+            return False
+        install_isolated_workflow_schema(port, password)
+        from api.v1.production_workflow_scenarios import ProductionWorkflowAcceptance
+
+        workflow_case = unittest.TestSuite([
+            ProductionWorkflowAcceptance("test_full_persistent_workflow_and_guards")
+        ])
+        return unittest.TextTestRunner(verbosity=2).run(workflow_case).wasSuccessful()
     finally:
         connections.close_all()
 

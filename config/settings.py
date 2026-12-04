@@ -54,6 +54,11 @@ ASGI_APPLICATION = "config.asgi.application"
 
 PI4_DB_TARGET = os.environ.get("PI4_DB_TARGET", "local")
 PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
+PI4_OPERATIONAL_WORKFLOW_ENABLED = (
+    PI4_DB_TARGET == "local"
+    and os.environ.get("PI4_DB_NAME") == "pi4_operational_test"
+    and os.environ.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true"
+)
 PI4_ADMIN_AUDIT_ENABLED = (
     PI4_DB_TARGET == "neon" or os.environ.get("PI4_ADMIN_AUDIT_ENABLED") == "true"
 )

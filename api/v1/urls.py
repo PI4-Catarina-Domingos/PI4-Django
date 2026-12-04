@@ -6,7 +6,15 @@ from .mobile_auth import mobile_login, mobile_logout, mobile_session
 from .admin_users import user_detail, user_password, user_sessions, users
 from .admin_collaborators import collaborator_detail, collaborators
 from .admin_doctors import doctor_detail, doctors
-from .production import production_capabilities, work_snapshot, work_stage_snapshots
+from .production import (
+    execution_command,
+    production_capabilities,
+    production_works,
+    work_events,
+    work_executions,
+    work_snapshot,
+    work_stage_snapshots,
+)
 from .clinic_profile import (
     clinic_doctor_detail,
     clinic_doctors,
@@ -25,8 +33,16 @@ urlpatterns = [
     path("v1/auth/mobile/session", mobile_session, name="api-mobile-session"),
     path("v1/auth/mobile/logout", mobile_logout, name="api-mobile-logout"),
     path("v1/works/capabilities", production_capabilities, name="api-production-capabilities"),
+    path("v1/works", production_works, name="api-production-works"),
     path("v1/works/<uuid:work_id>", work_snapshot, name="api-work-snapshot"),
     path("v1/works/<uuid:work_id>/stages", work_stage_snapshots, name="api-work-stage-snapshots"),
+    path("v1/works/<uuid:work_id>/executions", work_executions, name="api-work-executions"),
+    path("v1/works/<uuid:work_id>/events", work_events, name="api-work-events"),
+    path(
+        "v1/works/<uuid:work_id>/execution-commands",
+        execution_command,
+        name="api-work-execution-commands",
+    ),
     path("v1/admin/users", users, name="api-admin-users"),
     path("v1/admin/users/<uuid:user_id>", user_detail, name="api-admin-user-detail"),
     path("v1/admin/users/<uuid:user_id>/password", user_password, name="api-admin-user-password"),
