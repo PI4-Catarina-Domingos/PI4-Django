@@ -16,7 +16,8 @@ Os modelos são projeções não geridas: todos declaram managed = False; o sear
 | orders | Work | works | UUID id PK; order e work_type FKs; unique (order, position). |
 | orders | WorkStage | work_stages | UUID id PK; work FK; unique (work, position). |
 | collaborators | CollaboratorPermission | collaborator_permissions | user one-to-one/PK → PI4User. |
-| doctors | — | — | App preparada sem modelo: não há tabela de médicos. |
+| doctors | Doctor | doctors | UUID id PK; dados profissionais e estado ativo. |
+| doctors | DoctorClinic | doctor_clinics | Associação muitos-para-muitos entre médicos e clínicas, com estado ativo. |
 
 As FKs existentes usam on_delete=DO_NOTHING na camada Django para não simular cascatas. O PostgreSQL continua responsável por ON DELETE RESTRICT/NO ACTION conforme o catálogo.
 
@@ -33,4 +34,4 @@ As FKs existentes usam on_delete=DO_NOTHING na camada Django para não simular c
 
 Não foi criada uma entidade Collaborator separada: os dados comuns vivem em users, a role em user_roles, a associação opcional a clínica em clinic_memberships e as duas flags de capacidade em collaborator_permissions. O schema não contém outros campos de perfil.
 
-Não foi criado um modelo Doctor, pois não existe tabela nem chave que suporte essa entidade. Uma proposta de schema para médicos exige decisão explícita da equipa sobre atributos, identificador, relação a clínicas e migração de encomendas existentes com doctor_name textual. Esta fase não assume esses requisitos nem modifica a base.
+Os modelos `Doctor` e `DoctorClinic` são projeções preparadas para a API clínica e administrativa. O inventário original não continha estas entidades; a existência física das tabelas `doctors` e `doctor_clinics` deve ser confirmada no destino antes de usar estas rotas em produção. Nenhuma migration Django foi criada por esta aplicação e o Django não executa DDL.

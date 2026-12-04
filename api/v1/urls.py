@@ -7,6 +7,13 @@ from .admin_users import user_detail, user_password, user_sessions, users
 from .admin_collaborators import collaborator_detail, collaborators
 from .admin_doctors import doctor_detail, doctors
 from .production import production_capabilities, work_snapshot, work_stage_snapshots
+from .clinic_profile import (
+    clinic_doctor_detail,
+    clinic_doctors,
+    clinic_odontogram,
+    clinic_patient_detail,
+    clinic_patients,
+)
 
 urlpatterns = [
     path("health", health, name="api-health"),
@@ -32,4 +39,21 @@ urlpatterns = [
     ),
     path("v1/admin/doctors", doctors, name="api-admin-doctors"),
     path("v1/admin/doctors/<uuid:doctor_id>", doctor_detail, name="api-admin-doctor-detail"),
+    path("v1/mobile/clinic/doctors", clinic_doctors, name="api-clinic-doctors"),
+    path(
+        "v1/mobile/clinic/doctors/<uuid:doctor_id>",
+        clinic_doctor_detail,
+        name="api-clinic-doctor-detail",
+    ),
+    path("v1/mobile/clinic/patients", clinic_patients, name="api-clinic-patients"),
+    path(
+        "v1/mobile/clinic/patients/<uuid:patient_id>",
+        clinic_patient_detail,
+        name="api-clinic-patient-detail",
+    ),
+    path(
+        "v1/mobile/clinic/odontogram",
+        clinic_odontogram,
+        name="api-clinic-odontogram",
+    ),
 ]

@@ -81,9 +81,23 @@ O endpoint executa apenas SELECT 1; se a base estiver indisponível, responde HT
 - apps/catalog/: tipos de trabalho e etapas de catálogo.
 - apps/orders/: encomendas, trabalhos e snapshots de etapas.
 - apps/collaborators/: tabela existente de permissões de colaborador.
-- apps/doctors/: módulo preparado, sem modelo porque o schema não contém entidade de médicos.
+- apps/doctors/: entidades de médicos e respetivas associações a clínicas.
 - apps/core/: registo de migrações SQL já aplicado.
 - api/v1/: endpoint inicial de saúde.
 - docs/: inventário, ERD e correspondência de tabelas/modelos.
+
+## Perfil móvel da clínica
+
+As sessões móveis também podem autenticar utilizadores com perfil `CLINIC`.
+
+| Método | Rota | Operação |
+|---|---|---|
+| `GET` | `/api/v1/mobile/clinic/doctors?q=...` | Listar e pesquisar médicos associados à clínica |
+| `GET` | `/api/v1/mobile/clinic/doctors/{id}` | Consultar um médico associado à clínica |
+| `GET` | `/api/v1/mobile/clinic/patients?q=...` | Projetar pacientes únicos existentes em encomendas da clínica |
+| `GET` | `/api/v1/mobile/clinic/patients/{id}` | Consultar a projeção e os últimos dados disponíveis em encomendas |
+| `GET` | `/api/v1/mobile/clinic/odontogram` | Reportar `501 NOT_CONFIGURED` enquanto não existir entidade persistida |
+
+Todas estas rotas usam Bearer móvel e mantêm o âmbito à clínica da sessão. Pacientes e odontograma não têm tabelas no schema atual: a lista de pacientes é derivada de `orders.patient_name` e não cria perfis nem dados demonstrativos. Escrita de pacientes e persistência de odontograma dependem de migrations aprovadas.
 
 O mapeamento foi confirmado em leitura direta da base local e está detalhado em docs/DATABASE-MAPPING.md. Os modelos não são um substituto do repositório de migrações SQL, que continua a ser a fonte das alterações ao schema.
