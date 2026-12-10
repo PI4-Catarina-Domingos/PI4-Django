@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ~~~
 
-Editar .env com as credenciais locais da base pi4_dev. O ficheiro .env é ignorado pelo Git; não colocar credenciais em código, documentação ou commits. As variáveis também podem ser definidas diretamente no ambiente do processo.
+O `.env.example` seleciona a Neon development partilhada pela equipa. Copiar o ficheiro para `.env` e preencher `NEON_RUNTIME_DATABASE_URL` apenas quando o role runtime estiver provisionado. O `.env` é ignorado pelo Git; nunca colocar credenciais em código, documentação, commits ou no chat. Cada pessoa guarda a sua configuração localmente.
 
 ## Configuração PostgreSQL
 
@@ -21,14 +21,56 @@ O destino é selecionado por `PI4_DB_TARGET`.
 
 | Destino | Configuração |
 | --- | --- |
-| `local` | Por omissão. `PI4_DB_NAME`, `PI4_DB_USER`, `PI4_DB_PASSWORD`, `PI4_DB_HOST` e `PI4_DB_PORT`. Exige loopback e uma base `pi4_`. |
-| `neon` | `NEON_RUNTIME_DATABASE_URL` com a ligação **direta** do role `pi4_runtime_development` a `neondb`, `PI4_NEON_BRANCH_ID=br-icy-hall-bjuudymk` e `PI4_DB_SCHEMA=pi4`. Liga com `verify-full` e `channel_binding=require`. Se o libpq não encontrar raízes no sistema, apontar `PI4_NEON_CA_FILE` para um bundle PEM de CAs de confiança. |
+| `neon` | Destino recomendado para a equipa. `NEON_RUNTIME_DATABASE_URL` deve ser a ligação **direta, sem pooler**, do role `pi4_runtime_development` a `neondb`, com `PI4_NEON_BRANCH_ID=br-icy-hall-bjuudymk` e `PI4_DB_SCHEMA=pi4`. O Django força `verify-full` e `channel_binding=require`; nunca usar `neondb_owner` como role da aplicação. Se o libpq não encontrar raízes no sistema, apontar `PI4_NEON_CA_FILE` para um bundle PEM de CAs de confiança. |
+| `local` | Alternativa explícita. Definir `PI4_DB_TARGET=local` e configurar `PI4_DB_NAME`, `PI4_DB_USER`, `PI4_DB_PASSWORD`, `PI4_DB_HOST` e `PI4_DB_PORT`. Exige loopback e uma base `pi4_`. |
 | `test` | SQLite em memória. `manage.py test` seleciona-o mesmo que o ambiente do terminal esteja em Neon. O runner recusa configurar PostgreSQL para a suite. |
 | Produção futura | Destino reservado até aprovação da infraestrutura e de credenciais de runtime com privilégios mínimos. |
 
-O modo Neon é só de leitura por omissão. Usar `PI4_NEON_READ_ONLY=false` apenas na branch de desenvolvimento confirmada para operações de escrita, incluindo login e logout. Cada ligação valida a base, o schema, o ID da branch e o role antes das consultas da aplicação. A credencial owner é exclusiva da administração SQL e das migrations.
+O modo Neon é só de leitura por omissão. Manter `PI4_NEON_READ_ONLY=true` até os privilégios de escrita e as alterações estruturais necessárias serem aprovados. Login/logout também escrevem sessões; não testar operações de escrita enquanto esta opção estiver ativa. Cada ligação valida a base, o schema, o ID da branch e o role antes das consultas da aplicação. A credencial owner é exclusiva da administração SQL e das migrations.
 
-Na Neon o Django usa `search_path=pg_catalog,pi4,pg_temp`. A auditoria administrativa é obrigatória nesse destino. Em ambiente local, ativar `PI4_ADMIN_AUDIT_ENABLED=true` depois de instalar a migration 005. Cada evento guarda apenas o ator, entidade, operação e nomes de campos na mesma transação da mutação. Uma falha de persistência do evento reverte a operação. O Django não executa DDL.
+Na Neon o Django usa `search_path=pg_catalog,pi4,pg_temp`. A auditoria administrativa é obrigatória nesse destino. Cada evento guarda apenas o ator, entidade, operação e nomes de campos na mesma transação da mutação. Uma falha de persistência do evento reverte a operação. O Django não executa DDL.
+
+### Configuração partilhada da equipa
+
+Usar este bloco em cada computador de Ana Costa, Ana Caló, Dinis e João Silva, dentro do `.env` local. Obter o URI e a password através do gestor de segredos aprovado pela equipa ou do responsável pela Neon; não os enviar por chat. No painel Neon, selecionar o projeto `pi4_dev`, branch `development`, base `neondb`, role `pi4_runtime_development` e ligação **Direct** (não pooled). Codificar caracteres reservados da password como percent-encoding no URI.
+
+~~~dotenv
+PI4_DB_TARGET=neon
+PI4_DB_SCHEMA=pi4
+PI4_NEON_BRANCH_ID=br-icy-hall-bjuudymk
+PI4_NEON_READ_ONLY=true
+NEON_RUNTIME_DATABASE_URL=postgresql://pi4_runtime_development:<PASSWORD_CODIFICADA>@<HOST_DIRECTO_NEON>:5432/neondb?sslmode=verify-full&channel_binding=require
+PI4_NEON_CA_FILE=<CAMINHO_LOCAL_OPCIONAL_PARA_BUNDLE_PEM>
+~~~
+
+O role runtime ainda tem de ser provisionado e receber aprovação antes de o URI poder ser usado. Se a validação TLS falhar no Windows, gerar um bundle a partir das raízes confiadas pelo sistema e configurar o respetivo caminho em `PI4_NEON_CA_FILE`:
+
+~~~powershell
+@'
+import base64, os, ssl
+from pathlib import Path
+
+output = Path(os.environ["LOCALAPPDATA"]) / "PI4" / "neon-root-ca.pem"
+output.parent.mkdir(parents=True, exist_ok=True)
+with output.open("w", encoding="ascii", newline="\n") as bundle:
+    for certificate, encoding, _ in ssl.enum_certificates("ROOT"):
+        if encoding == "x509_asn":
+            encoded = base64.b64encode(certificate).decode("ascii")
+            lines = [encoded[i:i + 64] for i in range(0, len(encoded), 64)]
+            bundle.write("-----BEGIN CERTIFICATE-----\n")
+            bundle.write("\n".join(lines) + "\n")
+            bundle.write("-----END CERTIFICATE-----\n")
+print(output)
+'@ | .\.venv\Scripts\python.exe -
+~~~
+
+O PostgreSQL local continua disponível selecionando `PI4_DB_TARGET=local` e preenchendo as variáveis locais no `.env`. A aplicação não alterna silenciosamente entre destinos.
+
+### Estado de provisionamento Neon
+
+A validação read-only de 10/12/2026 confirmou `neondb` na branch `br-icy-hall-bjuudymk`. O role `pi4_runtime_development` ainda não existe. A Neon contém `001_order_capture.sql` e `002_auth_sessions.sql`; o PostgreSQL local também contém `003_doctors.sql`. A pasta de migrations tem dois ficheiros `003_*` e dois caminhos `005_*` (um migration executável de estado de encomendas e uma proposta de auditoria); a proposta de sequência existente não resolve esta árvore atual. A proposta de criação do role depende ainda de `doctors`, `doctor_clinics` e `admin_audit_events`/função de auditoria, ausentes na Neon. Não executar a proposta de role nem migrations até aprovação de uma sequência corrigida e preflight atualizado.
+
+Para escrita partilhada serão necessários, no mínimo, o role runtime com privilégios mínimos aprovados, a auditoria administrativa exigida pelo destino Neon e uma sequência de migrations aprovada para as diferenças acima. O workflow de produção móvel depende ainda de schema experimental não aprovado e continua indisponível na Neon. Não copiar dados locais para a base partilhada.
 
 O seed autorizado da Neon development pede a palavra-passe por entrada oculta e valida o projeto e a branch no servidor. A clínica sintética deve existir previamente, pois o runtime só tem leitura sobre clínicas. O seed recusa contas existentes incompatíveis.
 
@@ -68,10 +110,12 @@ Invoke-RestMethod http://127.0.0.1:8000/api/health
 Resposta esperada quando a ligação PostgreSQL funciona:
 
 ~~~json
-{"status":"ok","database":"up"}
+{"status":"ok","database":"up","environment":"neon-development"}
 ~~~
 
-O endpoint executa apenas SELECT 1; se a base estiver indisponível, responde HTTP 503. Não existe ainda autenticação, CRUD, serializers de domínio ou regras de negócio.
+Com `PI4_DB_TARGET=local`, o campo `environment` é `postgresql-local`. O endpoint executa apenas uma consulta de verificação e responde HTTP 503 se a ligação falhar ou a identidade Neon não corresponder à branch, schema e role configurados. Reiniciar o Django depois de alterar o `.env`; um servidor que já estava em execução mantém o ambiente com que foi iniciado.
+
+O React usa o proxy Vite para encaminhar `/api` ao Django local na porta 8000 (`PI4_DJANGO_PORT` pode alterar a porta). O Flutter também liga ao Django local, por exemplo no emulador Android com `--dart-define=PI4_API_BASE_URL=http://10.0.2.2:8000/api/v1`. Apenas o Django recebe o URI da Neon; nunca configurar credenciais da base de dados no React ou Flutter. O Django implementa autenticação, utilizadores, colaboradores, médicos e autenticação móvel. As rotas de encomendas/tipos de trabalho e gestão de clínicas chamadas pelo React não estão atualmente registadas no Django; essas páginas não ficam integradas apenas por mudar a base. O Flutter usa autenticação móvel, mas o workflow de produção continua bloqueado por schema não aprovado e por uma feature flag que não ativa na Neon.
 
 ## Organização
 
