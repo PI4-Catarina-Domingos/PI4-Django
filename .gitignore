@@ -3,6 +3,7 @@
 !.env.example
 .venv/
 venv/
+.private-documents/
 local_settings.py
 settings_local.py
 *.local.json

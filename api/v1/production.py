@@ -147,13 +147,17 @@ def _queue_row(row):
         "status": row[8],
         "revision": row[9],
         "assigneeId": str(row[10]) if row[10] else None,
+        "updatedAt": row[11].isoformat() if row[11] else None,
     }
 
 
 def _active_work_select():
     return f"""
       SELECT w.id, w.order_id, w.position, w.work_type_id, w.type_name_snapshot,
-             e.id, s.id, s.name_snapshot, e.status, e.revision, e.assigned_user_id
+             e.id, s.id, s.name_snapshot, e.status, e.revision, e.assigned_user_id,
+             (SELECT max(ev.occurred_at)
+              FROM {_table_name('production_events')} ev
+              WHERE ev.work_id = w.id) AS last_updated_at
       FROM {_table_name('production_workflows')} f
       JOIN {_table_name('works')} w ON w.id = f.work_id
       JOIN {_table_name('stage_executions')} e ON e.work_id = w.id
@@ -358,8 +362,28 @@ def production_works(request):
     assignee = request.GET.get("assignee")
     if assignee not in {"me", "unassigned"}:
         return _error("VALIDATION_ERROR", status.HTTP_400_BAD_REQUEST)
-    if assignee == "unassigned" and request.GET.get("status", "AVAILABLE") != "AVAILABLE":
+    selected_status = request.GET.get("status")
+    if selected_status is not None and selected_status not in {
+        "AVAILABLE", "IN_PROGRESS", "PAUSED", "COMPLETED",
+    }:
         return _error("VALIDATION_ERROR", status.HTTP_400_BAD_REQUEST)
+    if assignee == "unassigned" and selected_status not in {None, "AVAILABLE"}:
+        return _error("VALIDATION_ERROR", status.HTTP_400_BAD_REQUEST)
+    search = request.GET.get("q", "").strip().lower()
+    type_filter = request.GET.get("type", "").strip()
+    stage_filter = request.GET.get("stage", "").strip()
+    sort = request.GET.get("sort", "id")
+    if (
+        len(search) > 100
+        or len(type_filter) > 100
+        or len(stage_filter) > 100
+        or sort not in {"id", "updated"}
+    ):
+        return _error("VALIDATION_ERROR", status.HTTP_400_BAD_REQUEST)
+
+    def prefix(value):
+        return value.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
     try:
         if not _workflow_tables_ready():
             return _workflow_unavailable()
@@ -371,11 +395,45 @@ def production_works(request):
             if assignee == "me":
                 query += " AND e.assigned_user_id = %s"
                 params = [actor.id]
+                if selected_status is not None:
+                    query += " AND e.status = %s"
+                    params.append(selected_status)
             else:
                 query += " AND e.status = 'AVAILABLE' AND e.assigned_user_id IS NULL"
                 params = []
+            if search:
+                pattern = prefix(search)
+                query += f"""
+                  AND (
+                    w.id::text LIKE %s ESCAPE '!'
+                    OR lower(w.type_name_snapshot) LIKE lower(%s) ESCAPE '!'
+                    OR EXISTS (
+                      SELECT 1 FROM {_table_name('work_stages')} matching_stage
+                      WHERE matching_stage.work_id = w.id
+                        AND lower(matching_stage.name_snapshot) LIKE lower(%s) ESCAPE '!'
+                    )
+                  )
+                """
+                params.extend((pattern, pattern, pattern))
+            if type_filter:
+                query += " AND lower(w.type_name_snapshot) LIKE lower(%s) ESCAPE '!'"
+                params.append(prefix(type_filter))
+            if stage_filter:
+                query += f"""
+                  AND EXISTS (
+                    SELECT 1 FROM {_table_name('work_stages')} matching_stage
+                    WHERE matching_stage.work_id = w.id
+                      AND lower(matching_stage.name_snapshot) LIKE lower(%s) ESCAPE '!'
+                  )
+                """
+                params.append(prefix(stage_filter))
+            ordering = (
+                "last_updated_at DESC NULLS LAST, w.id, s.position"
+                if sort == "updated"
+                else "w.id, s.position"
+            )
             cursor.execute(
-                query + " ORDER BY w.id, s.position LIMIT %s OFFSET %s",
+                query + f" ORDER BY {ordering} LIMIT %s OFFSET %s",
                 [*params, limit + 1, offset],
             )
             rows = cursor.fetchall()

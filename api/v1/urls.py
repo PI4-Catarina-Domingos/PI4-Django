@@ -6,6 +6,14 @@ from .mobile_auth import mobile_login, mobile_logout, mobile_session
 from .admin_users import user_detail, user_password, user_sessions, users
 from .admin_collaborators import collaborator_detail, collaborators
 from .admin_doctors import doctor_detail, doctors
+from .collaboration import (
+    download_work_document,
+    mark_all_notifications_read,
+    mark_notification_read,
+    notifications,
+    work_documents,
+    work_notes,
+)
 from .production import (
     execution_command,
     production_capabilities,
@@ -38,6 +46,24 @@ urlpatterns = [
     path("v1/works/<uuid:work_id>/stages", work_stage_snapshots, name="api-work-stage-snapshots"),
     path("v1/works/<uuid:work_id>/executions", work_executions, name="api-work-executions"),
     path("v1/works/<uuid:work_id>/events", work_events, name="api-work-events"),
+    path("v1/works/<uuid:work_id>/notes", work_notes, name="api-work-notes"),
+    path("v1/works/<uuid:work_id>/documents", work_documents, name="api-work-documents"),
+    path(
+        "v1/works/<uuid:work_id>/documents/<uuid:document_id>",
+        download_work_document,
+        name="api-work-document-download",
+    ),
+    path("v1/notifications", notifications, name="api-notifications"),
+    path(
+        "v1/notifications/read-all",
+        mark_all_notifications_read,
+        name="api-notifications-read-all",
+    ),
+    path(
+        "v1/notifications/<uuid:notification_id>/read",
+        mark_notification_read,
+        name="api-notification-read",
+    ),
     path(
         "v1/works/<uuid:work_id>/execution-commands",
         execution_command,

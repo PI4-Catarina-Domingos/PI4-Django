@@ -59,6 +59,9 @@ PI4_OPERATIONAL_WORKFLOW_ENABLED = (
     and os.environ.get("PI4_DB_NAME") == "pi4_operational_test"
     and os.environ.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true"
 )
+PI4_PRIVATE_DOCUMENT_ROOT = Path(
+    os.environ.get("PI4_PRIVATE_DOCUMENT_ROOT", str(BASE_DIR / ".private-documents"))
+)
 PI4_ADMIN_AUDIT_ENABLED = (
     PI4_DB_TARGET == "neon" or os.environ.get("PI4_ADMIN_AUDIT_ENABLED") == "true"
 )
