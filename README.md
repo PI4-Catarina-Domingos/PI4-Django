@@ -1,6 +1,6 @@
 # PI4-Django
 
-Projeto Django + Django REST Framework para a integração incremental com o PI4. Nesta fase inclui apenas a configuração PostgreSQL, modelos não geridos que mapeiam o schema existente e o endpoint GET /api/health.
+Projeto Django + Django REST Framework para a API PI4, incluindo autenticação, utilizadores, colaboradores, médicos, autenticação móvel e health. Os modelos PostgreSQL são não geridos; as alterações estruturais são versionadas e executadas em PI4-Database.
 
 ## Requisitos e instalação
 
@@ -26,7 +26,7 @@ O destino é selecionado por `PI4_DB_TARGET`.
 | `test` | SQLite em memória. `manage.py test` seleciona-o mesmo que o ambiente do terminal esteja em Neon. O runner recusa configurar PostgreSQL para a suite. |
 | Produção futura | Destino reservado até aprovação da infraestrutura e de credenciais de runtime com privilégios mínimos. |
 
-O modo Neon é só de leitura por omissão. Manter `PI4_NEON_READ_ONLY=true` até os privilégios de escrita e as alterações estruturais necessárias serem aprovados. Login/logout também escrevem sessões; não testar operações de escrita enquanto esta opção estiver ativa. Cada ligação valida a base, o schema, o ID da branch e o role antes das consultas da aplicação. A credencial owner é exclusiva da administração SQL e das migrations.
+O role runtime de development já tem privilégios mínimos aprovados para as operações da aplicação. `PI4_NEON_READ_ONLY=false` permite as escritas previstas; usar `true` apenas para sessões de inspeção sem alterações (login/logout também escrevem sessões). Cada ligação valida a base, o schema, o ID da branch e o role antes das consultas da aplicação. A credencial owner é exclusiva da administração SQL e das migrations.
 
 Na Neon o Django usa `search_path=pg_catalog,pi4,pg_temp`. A auditoria administrativa é obrigatória nesse destino. Cada evento guarda apenas o ator, entidade, operação e nomes de campos na mesma transação da mutação. Uma falha de persistência do evento reverte a operação. O Django não executa DDL.
 
@@ -38,12 +38,12 @@ Usar este bloco em cada computador de Ana Costa, Ana Caló, Dinis e João Silva,
 PI4_DB_TARGET=neon
 PI4_DB_SCHEMA=pi4
 PI4_NEON_BRANCH_ID=br-icy-hall-bjuudymk
-PI4_NEON_READ_ONLY=true
+PI4_NEON_READ_ONLY=false
 NEON_RUNTIME_DATABASE_URL=postgresql://pi4_runtime_development:<PASSWORD_CODIFICADA>@<HOST_DIRECTO_NEON>:5432/neondb?sslmode=verify-full&channel_binding=require
 PI4_NEON_CA_FILE=<CAMINHO_LOCAL_OPCIONAL_PARA_BUNDLE_PEM>
 ~~~
 
-O role runtime ainda tem de ser provisionado e receber aprovação antes de o URI poder ser usado. Se a validação TLS falhar no Windows, gerar um bundle a partir das raízes confiadas pelo sistema e configurar o respetivo caminho em `PI4_NEON_CA_FILE`:
+O role runtime foi provisionado na Neon development com `LOGIN`, sem herança, ownership, DDL, privilégios sobre sequences ou mutação do audit log. Obter a credencial através do gestor de segredos aprovado pela equipa; não a enviar por chat. Se a validação TLS falhar no Windows, gerar um bundle a partir das raízes confiadas pelo sistema e configurar o respetivo caminho em `PI4_NEON_CA_FILE`:
 
 ~~~powershell
 @'
@@ -68,9 +68,9 @@ O PostgreSQL local continua disponível selecionando `PI4_DB_TARGET=local` e pre
 
 ### Estado de provisionamento Neon
 
-A validação read-only de 10/12/2026 confirmou `neondb` na branch `br-icy-hall-bjuudymk`. O role `pi4_runtime_development` ainda não existe. A Neon contém `001_order_capture.sql` e `002_auth_sessions.sql`; o PostgreSQL local também contém `003_doctors.sql`. A pasta de migrations tem dois ficheiros `003_*` e dois caminhos `005_*` (um migration executável de estado de encomendas e uma proposta de auditoria); a proposta de sequência existente não resolve esta árvore atual. A proposta de criação do role depende ainda de `doctors`, `doctor_clinics` e `admin_audit_events`/função de auditoria, ausentes na Neon. Não executar a proposta de role nem migrations até aprovação de uma sequência corrigida e preflight atualizado.
+O preflight confirmou `neondb` na branch `br-icy-hall-bjuudymk`, ligação direta e ledger 001/002 antes de alterações. Foram aplicadas e verificadas as migrations `003_doctors.sql`, `004_doctors_status.sql` e `005_admin_audit.sql`; os ficheiros 006–008 e restantes propostas não foram aplicados. A role `pi4_runtime_development` foi criada e validada com privilégios mínimos. A contagem após a configuração foi de 19 utilizadores, 0 médicos e 0 eventos de auditoria; não houve seed nem transferência de dados locais. Nenhuma alteração foi feita em production.
 
-Para escrita partilhada serão necessários, no mínimo, o role runtime com privilégios mínimos aprovados, a auditoria administrativa exigida pelo destino Neon e uma sequência de migrations aprovada para as diferenças acima. O workflow de produção móvel depende ainda de schema experimental não aprovado e continua indisponível na Neon. Não copiar dados locais para a base partilhada.
+O workflow de produção móvel continua indisponível na Neon por depender de schema experimental não aprovado e de uma feature flag que permanece desativada. As rotas React de encomendas, clínicas e tipos de trabalho ainda não estão registadas no Django; mudar a base de dados não implementa essas APIs.
 
 O seed autorizado da Neon development pede a palavra-passe por entrada oculta e valida o projeto e a branch no servidor. A clínica sintética deve existir previamente, pois o runtime só tem leitura sobre clínicas. O seed recusa contas existentes incompatíveis.
 
