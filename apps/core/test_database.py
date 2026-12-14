@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import certifi
+
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError
@@ -41,6 +43,13 @@ class DatabaseTargetTests(SimpleTestCase):
             {**self.env, "PI4_NEON_READ_ONLY": "false"}, "neon", "pi4"
         )
         self.assertEqual(config["OPTIONS"]["options"], "-c search_path=pg_catalog,pi4,pg_temp")
+
+    def test_neon_persistent_ca_and_retired_preflight_path(self):
+        for path in ("", "/tmp/PI4-neon-audit-test/node-roots.pem"):
+            options = database_for_target({**self.env, "PI4_NEON_CA_FILE": path}, "neon", "pi4")["OPTIONS"]
+            self.assertEqual(options["sslrootcert"], certifi.where())
+            self.assertEqual(options["sslmode"], "verify-full")
+            self.assertEqual(options["channel_binding"], "require")
 
     def test_neon_never_falls_back_to_owner(self):
         runtime = self.env["NEON_RUNTIME_DATABASE_URL"]

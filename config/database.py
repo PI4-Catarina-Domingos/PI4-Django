@@ -1,4 +1,7 @@
 import re
+from pathlib import Path
+
+import certifi
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError
@@ -76,9 +79,16 @@ def database_for_target(env, target, schema):
     if read_only == "true":
         options["options"] += " -c default_transaction_read_only=on"
 
+    # Older Windows shells can retain the temporary bundle from the original preflight.
+    ca_file = env.get("PI4_NEON_CA_FILE")
+    if not ca_file or (
+        Path(ca_file).name == "node-roots.pem"
+        and Path(ca_file).parent.name.startswith("PI4-neon-audit-")
+    ):
+        ca_file = certifi.where()
     options.update(
         sslmode="verify-full",
-        sslrootcert=env.get("PI4_NEON_CA_FILE") or "system",
+        sslrootcert=ca_file,
         channel_binding="require",
         connect_timeout=8,
     )
