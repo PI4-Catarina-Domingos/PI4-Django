@@ -115,7 +115,10 @@ def endpoint(*methods):
                         require(request.content_type == "application/json")
                         if len(request.body) > 65536:
                             raise RequestDataTooBig()
-                        body = json.loads(request.body)
+                        try:
+                            body = json.loads(request.body)
+                        except ValueError:
+                            raise Problem() from None
                         require(isinstance(body, dict))
                     return view(request, actor, body, **kwargs)
             except Problem as exc:
@@ -142,7 +145,10 @@ def endpoint(*methods):
             # Only an explicit mobile token without any session cookie can bypass CSRF.
             if COOKIE_NAME not in request.COOKIES and bearer_token(request):
                 return run(request, **kwargs)
-            return protected(request, **kwargs)
+            response = protected(request, **kwargs)
+            if response.status_code == 403 and not isinstance(response, JsonResponse):
+                return failure(403, "CSRF_FAILED", "Atualize a sessão e tente novamente.")
+            return response
         return dispatch
     return decorate
 
@@ -165,6 +171,7 @@ def page_args(query, default=20):
 
 def listing(request, items, render, sorts, default, filters=()):
     query = request.GET
+    require(all(len(values) == 1 for _, values in query.lists()))
     require(set(query) <= {"q", "sort", "limit", "cursor", *filters})
     key = query.get("sort", default)
     field = key.removeprefix("-")

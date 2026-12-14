@@ -124,6 +124,31 @@ class CoreCases(unittest.TestCase):
         self.post("orders", {**ORDER, "works": [ref, {"workTypeId": invalid}]}, 409)
         self.assertEqual(before, send(self.client, "get", "dashboard"))
 
+    def test_auth_clinic_compatibility_and_reports(self):
+        user, clinic = self.account("CLINIC", self.a)
+        admin_path = "auth/clinics/"
+        mobile_path = "auth/mobile/clinics/"
+        bearer = {"HTTP_AUTHORIZATION": "Bearer " + create_session(user, mobile=True)[1]}
+        for client, path, headers in ((clinic, admin_path, {}), (Client(), mobile_path, bearer)):
+            self.assertEqual(send(client, "get", path + self.a, **headers), {"id": self.a, "name": "Alfa"})
+            send(client, "get", path + self.b, expected=404, **headers)
+        send(clinic, "get", mobile_path + self.a, expected=401)
+        send(Client(), "get", admin_path + self.a, expected=401, **bearer)
+        send(self.client, "get", "clinics/reports?from=2020-03-20T14:00:00Z&to=2031-04-04")
+        send(self.client, "get", "clinics/reports?to=2025-01-01&from=2026-01-01", expected=422)
+        send(self.client, "get", "orders?limit=2&limit=1", expected=422)
+
+    def test_disabled_module_and_audit_failure(self):
+        from unittest.mock import patch
+        from django.db import DatabaseError
+        with patch("api.v1.core_http.installed", return_value=False):
+            for path in ("orders", "dashboard", "work-types", "admin/works"):
+                send(self.client, "get", path, expected=503)
+        before = send(self.client, "get", "dashboard")
+        with patch("api.v1.core_http.AdminAuditEvent.objects.create", side_effect=DatabaseError):
+            self.post("orders", ORDER, 503)
+        self.assertEqual(before, send(self.client, "get", "dashboard"))
+
     def test_csrf_and_concurrent_association(self):
         client = Client(enforce_csrf_checks=True)
         client.cookies = self.client.cookies

@@ -1,6 +1,8 @@
 import hashlib
 import uuid
+from functools import wraps
 
+from django.db import DatabaseError, connection
 from django.db.models import Count, Max, Min, Q
 from django.http import JsonResponse
 from django.views.decorators.cache import never_cache
@@ -12,17 +14,14 @@ from rest_framework.exceptions import AuthenticationFailed
 
 from apps.accounts.authentication import PI4TokenAuthentication
 from apps.accounts.models import ClinicMembership
+from apps.core.db05 import installed
+from apps.core.projections import ClinicProfile
 from apps.doctors.models import Doctor
 from apps.orders.models import Order
-
 
 from .core_http import Problem, page_args
 from .auth import COOKIE_NAME
 from .mobile_auth import bearer_token
-from apps.core.db05 import installed
-from apps.core.projections import ClinicProfile
-from django.db import DatabaseError, connection
-from functools import wraps
 
 
 def profile_errors(view):

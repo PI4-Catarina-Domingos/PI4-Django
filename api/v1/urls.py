@@ -34,6 +34,8 @@ from .clinic_profile import (
 from . import directory, orders
 
 urlpatterns = [
+    path("v1/auth/clinics/<uuid:pk>", directory.clinic_identity),
+    path("v1/auth/mobile/clinics/<uuid:pk>", directory.clinic_identity, {"mobile": True}),
     path("v1/clinics", directory.clinics),
     path("v1/clinics/reports", directory.reports),
     path("v1/clinics/<uuid:pk>", directory.clinic),

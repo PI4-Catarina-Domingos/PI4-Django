@@ -211,7 +211,10 @@ def add_work(request, actor, body, pk):
 @endpoint("GET")
 def works(request, actor, body):
     allow(actor.admin)
-    rows = WorkSummary.objects.filter(type_name_snapshot__icontains=search(request))
+    rows = WorkSummary.objects.all()
+    if term := search(request):
+        rows = rows.filter(Q(id__icontains=term) | Q(order_id__icontains=term)
+                           | Q(type_name_snapshot__icontains=term))
     for key, field in (("orderId", "order_id"), ("workTypeId", "work_type_id")):
         if key in request.GET:
             rows = rows.filter(**{field: identifier(request.GET[key])})

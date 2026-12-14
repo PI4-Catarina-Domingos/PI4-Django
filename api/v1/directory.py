@@ -1,5 +1,5 @@
 import re
-from datetime import date
+from datetime import datetime, time
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
@@ -8,6 +8,9 @@ from django.db import connection
 from django.db.models import Count, Max, Min, Q, Sum
 from django.db.models.functions import TruncMonth
 
+from django.utils import timezone
+
+from apps.accounts.models import ClinicMembership
 from apps.core.projections import AuditEntry, ClinicProfile, OrderSummary
 from apps.orders.models import Work
 from .core_http import (
@@ -20,6 +23,18 @@ def clinic_item(row):
     return {"id": row.id, "name": row.name, "nif": row.nif, "email": row.email,
             "phone": row.phone, "address": row.address, "active": row.active,
             "createdAt": row.created_at.isoformat()}
+
+
+@endpoint("GET")
+def clinic_identity(request, actor, body, pk, mobile=False):
+    """Legacy auth lookup deliberately returns just the clinic identity."""
+    if ("Authorization" in request.headers) != mobile:
+        raise Problem(401, "UNAUTHENTICATED", "Canal de autenticação inválido.")
+    allow(actor.admin or actor.clinic)
+    rows = ClinicProfile.objects.filter(pk=pk)
+    if actor.clinic:
+        rows = rows.filter(pk=actor.clinic)
+    return ok(found(rows.values("id", "name").first()))
 
 
 def clean_clinic(body, create):
@@ -73,6 +88,18 @@ def clinic(request, actor, body, pk):
     return ok(clinic_item(found(rows.first())))
 
 
+def report_bound(value, *, end=False):
+    if value is None:
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+        if len(value) == 10 and end:
+            dt = datetime.combine(dt.date(), time.max)
+        return timezone.make_aware(dt) if timezone.is_naive(dt) else dt
+    except (ValueError, OverflowError):
+        raise Problem() from None
+
+
 @endpoint("GET")
 def reports(request, actor, body):
     allow(actor.admin or actor.clinic)
@@ -84,15 +111,12 @@ def reports(request, actor, body):
         found(clinics.first())
     orders = OrderSummary.objects.filter(clinic_id__in=clinics.values("id"))
     start, end = request.GET.get("from"), request.GET.get("to")
-    try:
-        if start is not None:
-            orders = orders.filter(created_at__date__gte=date.fromisoformat(start))
-        if end is not None:
-            orders = orders.filter(created_at__date__lte=date.fromisoformat(end))
-        require(not (start and end) or date.fromisoformat(start) <= date.fromisoformat(end))
-    except ValueError:
-        raise Problem() from None
-    from apps.accounts.models import ClinicMembership
+    lower, upper = report_bound(start), report_bound(end, end=True)
+    require(not (lower and upper) or lower <= upper)
+    if lower:
+        orders = orders.filter(created_at__gte=lower)
+    if upper:
+        orders = orders.filter(created_at__lte=upper)
     counts = dict(ClinicMembership.objects.filter(clinic_id__in=clinics.values("id"))
                   .values_list("clinic_id").annotate(n=Count("user_id")))
     totals = orders.values("clinic_id").annotate(
