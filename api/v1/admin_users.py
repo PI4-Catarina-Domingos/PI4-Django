@@ -24,6 +24,7 @@ from apps.accounts.models import AdminUserSummary, AuthSession, ClinicMembership
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
 from apps.core.admin_audit import AdminAuditUnavailable
+from apps.core.db05 import installed
 
 from .auth import COOKIE_NAME
 
@@ -166,7 +167,7 @@ def users(request):
             return JsonResponse({"data": {"user": _serialize(_user_query().get(id=user.id))}}, status=201)
         return _operation(create)
 
-    use_view = settings.PI4_ABD_ADMIN_USERS_VIEW
+    use_view = settings.PI4_ABD_ADMIN_USERS_VIEW or installed()
     queryset = AdminUserSummary.objects.all() if use_view else _user_query()
     queryset = queryset.order_by("display_name", "email", "id")
     query = request.GET.get("q", "").strip()

@@ -54,7 +54,7 @@ def cluster():
             listener.bind((HOST, 0))
             port = listener.getsockname()[1]
         try:
-            postgres("initdb", "-D", data, "-U", OWNER, "--auth=scram-sha-256",
+            postgres("initdb", "--no-sync", "-D", data, "-U", OWNER, "--auth=scram-sha-256",
                      f"--pwfile={password_file}", "--encoding=UTF8", "--locale=C")
         finally:
             password_file.unlink()
@@ -229,7 +229,7 @@ class AbdCases(unittest.TestCase):
                          [(self.doctor, self.clinic), (self.unrelated_doctor, None)])
 
     def test_order_summary_preserves_empty_order_if_optional_migration_is_present(self):
-        self.db.execute(sql("migrations", "004_order_optional_works.sql"))
+        self.db.execute(sql("migrations", "007_order_optional_works.sql"))
         order = uuid4()
         self.db.execute("INSERT INTO pi4.orders (id, doctor_name, patient_name) VALUES (%s, 'Sintético', 'Sintético')", (order,))
         self.assertEqual(self.db.execute("SELECT work_count FROM pi4.v_orders_summary WHERE id = %s", (order,)).fetchone(), (0,))

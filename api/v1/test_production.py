@@ -6,7 +6,8 @@ from django.utils import timezone
 
 from apps.accounts.auth_service import create_session, hash_legacy_password
 from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
-from apps.catalog.models import WorkType
+from apps.catalog.models import WorkType, WorkTypeStage
+from apps.core.db05 import installed
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
 from apps.orders.models import Order, Work, WorkStage
@@ -51,6 +52,12 @@ class ProductionHttpScenarios:
             patient_name="Paciente sintético",
             created_at=timezone.now(),
         )
+        automatic = installed()
+        if automatic:
+            work_type.name = "Nome na captura"
+            work_type.save(update_fields=["name"])
+            for index, name in enumerate(("Preparação", "Revisão"), 1):
+                WorkTypeStage.objects.create(id=uuid.uuid4(), work_type=work_type, name=name, position=index)
         work = Work.objects.create(
             id=uuid.uuid4(),
             order=order,
@@ -58,6 +65,11 @@ class ProductionHttpScenarios:
             type_name_snapshot="Nome na captura",
             position=1,
         )
+        if automatic:
+            work_type.name = "Nome atual do catálogo"
+            work_type.save(update_fields=["name"])
+            work.refresh_from_db()
+            return work
         WorkStage.objects.create(
             id=uuid.uuid4(), work=work, position=2, name_snapshot="Revisão",
         )

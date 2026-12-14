@@ -8,6 +8,7 @@ from apps.clinics.models import Clinic
 from apps.doctors.admin_service import create_doctor, update_doctor
 from apps.doctors.models import Doctor
 
+from .core_http import Problem, page_args
 from .admin_users import _admin, _error, _operation, _parse_body, _uuid
 
 
@@ -87,12 +88,22 @@ def doctors(request):
                 clinic_associations__clinic_id=parsed_clinic_id,
                 clinic_associations__active=True,
             )
-        items = list(queryset.distinct()[:500])
+        try:
+            limit, offset = page_args(request.GET) if "limit" in request.GET or "cursor" in request.GET else (500, 0)
+        except Problem:
+            raise AdminOperationError("invalid_query", "Paginação inválida.") from None
+        sort = request.GET.get("sort", "name")
+        if sort not in ("name", "-name", "createdAt", "-createdAt"):
+            raise AdminOperationError("invalid_query", "Ordenação inválida.")
+        items = list(queryset.distinct().order_by(sort.replace("createdAt", "created_at"), "id")[offset:offset+limit+1])
+        more = len(items) > limit
+        items = items[:limit]
         base = Doctor.objects.all()
         return JsonResponse(
             {
                 "data": {
                     "doctors": [_serialize(item) for item in items],
+                    "page": {"limit": limit, "hasMore": more, "nextCursor": str(offset+limit) if more else None},
                     "clinics": _clinics(),
                     "totals": {
                         "all": base.count(),

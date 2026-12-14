@@ -31,7 +31,24 @@ from .clinic_profile import (
     clinic_patients,
 )
 
+from . import directory, orders
+
 urlpatterns = [
+    path("v1/clinics", directory.clinics),
+    path("v1/clinics/reports", directory.reports),
+    path("v1/clinics/<uuid:pk>", directory.clinic),
+    path("v1/patients", directory.patients),
+    path("v1/patients/<uuid:pk>", directory.patients),
+    path("v1/orders", orders.orders),
+    path("v1/orders/<uuid:pk>", orders.order),
+    path("v1/orders/<uuid:pk>/works", orders.add_work),
+    path("v1/orders/<uuid:pk>/status", orders.status),
+    path("v1/work-types", orders.work_types),
+    path("v1/work-types/<uuid:pk>", orders.work_type),
+    path("v1/admin/works", orders.works),
+    path("v1/dashboard", directory.dashboard),
+    path("v1/admin/audit", directory.events),
+    path("v1/admin/audit/<uuid:pk>", directory.events),
     path("health", health, name="api-health"),
     path("v1/auth/csrf", csrf_token, name="api-auth-csrf"),
     path("v1/auth/login", login, name="api-auth-login"),

@@ -3,7 +3,8 @@ import uuid
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import IntegrityError, connection, transaction
+from apps.core.db05 import installed
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.utils import timezone
 
 from apps.accounts.auth_service import hash_legacy_password
@@ -367,6 +368,19 @@ def revoke_user_sessions(user_id, *, actor_id):
             user = PI4User.objects.select_for_update().get(id=user_id)
         except PI4User.DoesNotExist:
             raise AdminOperationError("not_found", "Utilizador não encontrado.", status=404) from None
-        revoked = _revoke_sessions(user)
-        record_admin_event(actor_id, "USER", user.id, "SESSIONS_REVOKE")
+        if installed():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("CALL pi4.revoke_user_sessions_audited(%s,%s,NULL)", [actor_id, user.id])
+                    revoked, = cursor.fetchone()
+            except DatabaseError as exc:
+                code = getattr(exc.__cause__, "sqlstate", None)
+                if code == "P0002":
+                    raise AdminOperationError("not_found", "Utilizador não encontrado.", status=404) from None
+                if code == "42501":
+                    raise AdminOperationError("forbidden", "Revogação não autorizada.", status=403) from None
+                raise
+        else:
+            revoked = _revoke_sessions(user)
+            record_admin_event(actor_id, "USER", user.id, "SESSIONS_REVOKE")
     return user, revoked

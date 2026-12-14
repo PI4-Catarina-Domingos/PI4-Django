@@ -1,4 +1,4 @@
-"""Run the operational HTTP scenarios on a fresh PostgreSQL 001/002 cluster."""
+"""Run the operational HTTP scenarios on a fresh PostgreSQL DB-05 cluster."""
 
 import json
 import os
@@ -54,8 +54,8 @@ def install_existing_schema(port, password):
         client.execute("CREATE DATABASE pi4_operational_test")
     with psycopg.connect(dbname=DATABASE, **credentials) as client:
         client.execute("CREATE SCHEMA pi4")
-        for name in ("001_order_capture.sql", "002_auth_sessions.sql"):
-            client.execute((DATABASE_REPO / "migrations" / name).read_text(encoding="utf-8"))
+        for path in sorted((DATABASE_REPO / "migrations").glob("[0-9][0-9][0-9]_*.sql")):
+            client.execute(path.read_text(encoding="utf-8"))
 
 
 def install_isolated_workflow_schema(port, password):
@@ -214,7 +214,7 @@ def run_android_acceptance(port, password, run_root):
             sys.executable,
             str(ROOT / "manage.py"),
             "runserver",
-            f"0.0.0.0:{api_port}",
+            f"127.0.0.1:{api_port}",
             "--noreload",
         ],
         cwd=ROOT,
@@ -242,6 +242,7 @@ def run_android_acceptance(port, password, run_root):
             flutter,
             "test",
             "integration_test/operational_acceptance_test.dart",
+            "--flavor", "colaborador",
             "-d",
             device,
             f"--dart-define-from-file={define_file}",
@@ -298,7 +299,7 @@ def main():
         output.write(password)
     try:
         run_postgres(
-            "initdb", "-D", data_directory, "-U", BOOTSTRAP_USER,
+            "initdb", "--no-sync", "-D", data_directory, "-U", BOOTSTRAP_USER,
             "--auth=scram-sha-256", f"--pwfile={password_file}", "--encoding=UTF8", "--locale=C",
         )
     finally:

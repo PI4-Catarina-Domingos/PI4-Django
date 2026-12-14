@@ -16,7 +16,28 @@ from apps.doctors.models import Doctor
 from apps.orders.models import Order
 
 
+from .core_http import Problem, page_args
+from .auth import COOKIE_NAME
+from .mobile_auth import bearer_token
+from apps.core.db05 import installed
+from apps.core.projections import ClinicProfile
+from django.db import DatabaseError, connection
+from functools import wraps
+
+
+def profile_errors(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except DatabaseError:
+            return JsonResponse({"error": {"code": "DATABASE_UNAVAILABLE"}}, status=503)
+    return wrapped
+
+
 def _authenticated_clinic(request):
+    if COOKIE_NAME in request.COOKIES or not bearer_token(request):
+        return None, JsonResponse({"error": {"code": "UNAUTHENTICATED"}}, status=401)
     try:
         result = PI4TokenAuthentication().authenticate(request)
     except AuthenticationFailed:
@@ -43,6 +64,8 @@ def _authenticated_clinic(request):
             {"error": {"code": "FORBIDDEN", "message": "Utilizador sem clínica associada."}},
             status=403,
         )
+    if installed() and not ClinicProfile.objects.filter(id=membership.clinic_id, active=True).exists():
+        return None, JsonResponse({"error": {"code": "FORBIDDEN"}}, status=403)
     return membership.clinic, None
 
 
@@ -61,6 +84,7 @@ def _doctor_item(doctor):
 @never_cache
 @api_view(["GET"])
 @authentication_classes([])
+@profile_errors
 def clinic_doctors(request):
     clinic, denied = _authenticated_clinic(request)
     if denied:
@@ -89,12 +113,18 @@ def clinic_doctors(request):
             | Q(specialty__icontains=query)
         )
 
-    items = list(queryset[:500])
+    try:
+        limit, offset = page_args(request.GET) if "cursor" in request.GET or "limit" in request.GET else (500, 0)
+    except Problem:
+        return JsonResponse({"error": {"code": "VALIDATION_ERROR"}}, status=422)
+    items = list(queryset[offset:offset + limit + 1])
+    more = len(items) > limit
     return JsonResponse(
         {
+            "page": {"limit": limit, "hasMore": more, "nextCursor": str(offset + limit) if more else None},
             "data": {
-                "doctors": [_doctor_item(item) for item in items],
-                "totals": {"all": len(items)},
+                "doctors": [_doctor_item(item) for item in items[:limit]],
+                "totals": {"all": queryset.count()},
             }
         }
     )
@@ -103,6 +133,7 @@ def clinic_doctors(request):
 @never_cache
 @api_view(["GET"])
 @authentication_classes([])
+@profile_errors
 def clinic_doctor_detail(request, doctor_id):
     clinic, denied = _authenticated_clinic(request)
     if denied:
@@ -143,6 +174,7 @@ def _patient_id(clinic_id, patient_name):
 @never_cache
 @api_view(["GET"])
 @authentication_classes([])
+@profile_errors
 def clinic_patients(request):
     clinic, denied = _authenticated_clinic(request)
     if denied:
@@ -155,6 +187,8 @@ def clinic_patients(request):
             status=422,
         )
 
+    if connection.vendor == "postgresql" and not installed():
+        return JsonResponse({"error": {"code": "NOT_CONFIGURED"}}, status=503)
     queryset = Order.objects.filter(clinic=clinic)
     if query:
         queryset = queryset.filter(patient_name__icontains=query)
@@ -192,6 +226,7 @@ def clinic_patients(request):
 @never_cache
 @api_view(["GET"])
 @authentication_classes([])
+@profile_errors
 def clinic_patient_detail(request, patient_id):
     clinic, denied = _authenticated_clinic(request)
     if denied:
@@ -204,6 +239,8 @@ def clinic_patient_detail(request, patient_id):
             status=404,
         )
 
+    if connection.vendor == "postgresql" and not installed():
+        return JsonResponse({"error": {"code": "NOT_CONFIGURED"}}, status=503)
     names = (
         Order.objects.filter(clinic=clinic)
         .values_list("patient_name", flat=True)
@@ -251,6 +288,7 @@ def clinic_patient_detail(request, patient_id):
 @never_cache
 @api_view(["GET"])
 @authentication_classes([])
+@profile_errors
 def clinic_odontogram(request):
     clinic, denied = _authenticated_clinic(request)
     if denied:
