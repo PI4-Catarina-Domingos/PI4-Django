@@ -148,6 +148,7 @@ def exercise_clients():
                 subprocess.run(["node", "--experimental-transform-types", "test/core-contract.mjs"],
                                cwd=repo.parent / "PI4-Web", check=True, timeout=90, env={
                                    **os.environ, "PI4_TEST_EMAIL": fixture.admin.email,
+                                   "PI4_TEST_CLINIC": user.email,
                                    "PI4_TEST_PASSWORD": "Synthetic!Password2026",
                                    "PI4_TEST_ORIGIN": f"http://127.0.0.1:{server.server_port}"})
             if "--clinic" in sys.argv:
