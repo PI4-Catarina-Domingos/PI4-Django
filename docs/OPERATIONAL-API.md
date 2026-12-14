@@ -113,6 +113,6 @@ O `ApiProductionRepository` consome capacidades, filas, detalhe, snapshots, exec
 
 ## Verificação
 
-`.\.venv\Scripts\python.exe scripts\test-operational-postgres.py` cria um cluster PostgreSQL 18 novo, de loopback, instala `001/002`, corre primeiro os oito cenários de regressão e só então aplica a proposta e a extensão de teste. A aceitação inclui concorrência, transições inválidas, pausa vazia, revogação, ausência de elegibilidade, rollback e histórico. Os testes Flutter usam respostas HTTP sintéticas e verificam a jornada, validação do motivo e reabertura com estado concluído.
+`.\.venv\Scripts\python.exe scripts\test-operational-postgres.py` cria um cluster PostgreSQL 18 novo, de loopback, instala as migrations 001–010, corre primeiro os oito cenários de regressão e só então aplica a proposta e a extensão de teste. A aceitação inclui concorrência, transições inválidas, pausa vazia, revogação, ausência de elegibilidade, rollback e histórico. Os testes Flutter usam respostas HTTP sintéticas e verificam a jornada, validação do motivo e reabertura com estado concluído.
 
 Isto valida uma alternativa técnica isolada; não aprova D03/D04/D06/D13/D24/D26 nem habilita a Neon. Permanecem pendentes: modelo real de elegibilidade e aceitação, estados/cancelamento, regra de sucessão/fim, idempotência e projeção autorizada pelos responsáveis de catálogo, encomendas e dados clínicos.

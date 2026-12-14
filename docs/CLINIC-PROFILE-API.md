@@ -1,6 +1,6 @@
 # API móvel do perfil Clínica
 
-Sprint de perfil Clínica · 02/12/2026
+A app Clínica usa as rotas de médicos e as coleções de [DB-05](API-V1.md) em `/api/v1/patients` e `/api/v1/orders`. Cada referência de paciente corresponde a uma encomenda. As rotas móveis anteriores descritas abaixo mantêm o agrupamento por nome por compatibilidade.
 
 ## Estado implementado
 
@@ -56,4 +56,4 @@ Para completar o fluxo funcional total são necessárias migrations aprovadas no
 - autorização e validação dos campos clínicos;
 - datas, notas e histórico autorizados.
 
-Não foram criados dados demonstrativos nestas funcionalidades. Os testes usam dados sintéticos apenas na base SQLite temporária.
+Não foram criados dados demonstrativos nestas funcionalidades. Os testes usam dados sintéticos em SQLite e PostgreSQL isolados.
