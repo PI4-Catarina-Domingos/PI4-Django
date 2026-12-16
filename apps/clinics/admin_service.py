@@ -9,6 +9,7 @@ from apps.accounts.admin_service import AdminOperationError
 from apps.accounts.models import ClinicMembership
 from apps.clinics.models import Clinic
 from apps.core.admin_audit import record_admin_event
+from apps.doctors.models import DoctorClinic
 from apps.orders.models import Order, Work
 
 
@@ -325,6 +326,17 @@ def build_clinic_reports(
     )
     users_by_clinic = {row["clinic_id"]: row["associated_users"] for row in memberships_qs}
 
+    doctors_qs = (
+        DoctorClinic.objects.filter(
+            clinic_id__in=clinic_ids,
+            active=True,
+            doctor__active=True,
+        )
+        .values("clinic_id")
+        .annotate(associated_doctors=Count("doctor_id", distinct=True))
+    )
+    doctors_by_clinic = {row["clinic_id"]: row["associated_doctors"] for row in doctors_qs}
+
     # Agregação adicional via queryset para consistência com ordenação
     _ = orders_qs.values("clinic_id").annotate(
         first_at=Min("created_at"),
@@ -338,11 +350,6 @@ def build_clinic_reports(
     for clinic in clinics:
         serialized = serialize_clinic(clinic)
         c_orders = orders_by_clinic.get(clinic.id, [])
-        doctors_set = {
-            (r["doctor_name"] or "").strip()
-            for r in c_orders
-            if (r["doctor_name"] or "").strip()
-        }
         patients_set = {
             (r["patient_name"] or "").strip().casefold()
             for r in c_orders
@@ -362,7 +369,7 @@ def build_clinic_reports(
                 "active": serialized["active"],
                 "totalOrders": len(c_orders),
                 "totalWorks": works_by_clinic.get(clinic.id, 0),
-                "distinctDoctors": len(doctors_set),
+                "distinctDoctors": doctors_by_clinic.get(clinic.id, 0),
                 "distinctPatients": len(patients_set),
                 "associatedUsers": users_by_clinic.get(clinic.id, 0),
                 "firstOrderAt": min(timestamps).isoformat() if timestamps else None,

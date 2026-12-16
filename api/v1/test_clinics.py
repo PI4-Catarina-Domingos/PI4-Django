@@ -11,6 +11,7 @@ from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRol
 from apps.catalog.models import WorkType
 from apps.clinics.models import Clinic
 from apps.core.admin_audit import AdminAuditEvent
+from apps.doctors.models import Doctor, DoctorClinic
 from apps.orders.models import Order, Work
 
 
@@ -18,6 +19,8 @@ class ClinicsApiTests(TransactionTestCase):
     reset_sequences = False
     models = (
         Clinic,
+        Doctor,
+        DoctorClinic,
         PI4User,
         UserRole,
         ClinicMembership,
@@ -152,6 +155,38 @@ class ClinicsApiTests(TransactionTestCase):
         self.assertEqual(summary[0]["clinicId"], str(self.clinic_a.id))
         self.assertEqual(summary[0]["totalOrders"], 1)
         self.assertEqual(summary[0]["totalWorks"], 1)
+
+    def test_clinic_report_counts_active_doctor_associations(self):
+        for name, doctor_active, association_active in (
+            ("Associado", True, True),
+            ("Associação inativa", True, False),
+            ("Médico inativo", False, True),
+        ):
+            doctor = Doctor.objects.create(
+                id=uuid.uuid4(),
+                name=name,
+                email=f"{uuid.uuid4()}@example.test",
+                phone="210000000",
+                license_number=f"LICENSE-{uuid.uuid4()}",
+                specialty="Teste",
+                active=doctor_active,
+                created_at=timezone.now(),
+            )
+            DoctorClinic.objects.create(
+                id=uuid.uuid4(),
+                doctor=doctor,
+                clinic=self.clinic_a,
+                active=association_active,
+                created_at=timezone.now(),
+            )
+
+        response = self.client.get(
+            f"/api/v1/clinics/reports?clinicId={self.clinic_a.id}"
+        )
+        self.assertEqual(response.status_code, 200)
+        summary = response.json()["data"]["summary"][0]
+        self.assertEqual(summary["totalOrders"], 0)
+        self.assertEqual(summary["distinctDoctors"], 1)
 
     @patch("api.v1.clinics.directory.clinic")
     @patch("api.v1.clinics.directory.reports")

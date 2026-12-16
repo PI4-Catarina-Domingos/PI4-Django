@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from apps.accounts.models import ClinicMembership
 from apps.core.projections import AuditEntry, ClinicProfile, OrderSummary
+from apps.doctors.models import DoctorClinic
 from apps.orders.models import Work
 from .core_http import (
     Problem, allow, audit, by_active, endpoint, fields, found, identifier,
@@ -119,15 +120,20 @@ def reports(request, actor, body):
         orders = orders.filter(created_at__lte=upper)
     counts = dict(ClinicMembership.objects.filter(clinic_id__in=clinics.values("id"))
                   .values_list("clinic_id").annotate(n=Count("user_id")))
+    doctor_counts = dict(DoctorClinic.objects.filter(
+        clinic_id__in=clinics.values("id"), active=True, doctor__active=True)
+        .values_list("clinic_id").annotate(n=Count("doctor_id", distinct=True)))
     totals = orders.values("clinic_id").annotate(
         totalOrders=Count("id"), totalWorks=Sum("work_count"),
-        distinctDoctors=Count("doctor_name", distinct=True), distinctPatients=Count("patient_name", distinct=True),
+        distinctPatients=Count("patient_name", distinct=True),
         firstOrderAt=Min("created_at"), lastOrderAt=Max("created_at"))
     lookup = {row.pop("clinic_id"): row for row in totals}
     summary = [{"clinicId": c.id, "clinicName": c.name, "active": c.active, "nif": c.nif,
                 "associatedUsers": counts.get(c.id, 0), **lookup.get(c.id, {
-                    "totalOrders": 0, "totalWorks": 0, "distinctDoctors": 0, "distinctPatients": 0,
+                    "totalOrders": 0, "totalWorks": 0, "distinctPatients": 0,
                     "firstOrderAt": None, "lastOrderAt": None})} for c in clinics]
+    for row in summary:
+        row["distinctDoctors"] = doctor_counts.get(row["clinicId"], 0)
     types = (Work.objects.filter(order_id__in=orders.values("id"))
              .values("order__clinic_id", "order__clinic__name", "type_name_snapshot")
              .annotate(n=Count("id")).order_by("order__clinic_id", "-n", "type_name_snapshot"))

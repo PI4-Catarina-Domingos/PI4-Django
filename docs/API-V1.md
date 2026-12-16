@@ -23,7 +23,7 @@ GET e PATCH devolvem 200. POST de criação devolve 201. Erros dos recursos novo
 | Rotas | Operações e âmbito |
 |---|---|
 | `/clinics`, `/clinics/{id}` | GET por ADMIN ou CLINIC limitada à sua ficha. POST e PATCH por ADMIN. Campos name obrigatório na criação, nif com 9 dígitos, email, phone, address e active. Contactos e NIF admitem null. Filtrar por active e ordenar por name ou createdAt |
-| `/clinics/reports` | GET no mesmo âmbito. Filtros opcionais clinicId, from e to inclusivos. Datas sem hora abrangem o dia local de Lisboa. Devolve summary, byWorkType e monthly. Os totais distintos de nomes não identificam pessoas |
+| `/clinics/reports` | GET no mesmo âmbito. Filtros opcionais clinicId, from e to inclusivos. Datas sem hora abrangem o dia local de Lisboa. Devolve summary, byWorkType e monthly. `distinctDoctors` conta médicos com associação ativa à clínica; `distinctPatients` conta nomes de pacientes presentes nas encomendas e não identifica pessoas únicas. |
 | `/patients`, `/patients/{id}` | GET por ADMIN ou CLINIC no seu âmbito. Referência histórica por encomenda, id igual a orderId. Filtro clinicId, ordenação por name ou createdAt. Não agrupa homónimos |
 | `/orders`, `/orders/{id}` | GET por ADMIN ou CLINIC no seu âmbito. Filtros status e clinicId. Ordenar por createdAt, patient ou status. POST por ADMIN ou colaborador com canCreateOrders. Só ADMIN pode indicar clinicId. PATCH com clinicId por ADMIN para associar uma encomenda sem clínica |
 | `/orders/{id}/works` | POST com workTypeId por ADMIN ou colaborador com canCreateWorks. Encomenda em Novo ou Por aceitar. O trigger bloqueia a encomenda e copia a definição ativa por ordem. Máximo de 50 trabalhos |

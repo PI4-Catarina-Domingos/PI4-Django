@@ -56,10 +56,20 @@ class CoreCases(unittest.TestCase):
         for url in ("admin/audit", "dashboard", "work-types", "admin/works"):
             send(other, "get", url, expected=403)
         send(other, "post", "orders", ORDER, 403)
+        for index in range(2):
+            self.post("admin/doctors", {
+                "name": f"Médico associado {index}",
+                "email": f"doctor-{index}@example.test",
+                "phone": "210000000",
+                "licenseNumber": f"LICENSE-{index}",
+                "specialty": "Teste",
+                "clinicIds": [self.a],
+            })
         send(other, "patch", "clinics/" + self.a, {"active": False}, 403)
         report = send(other, "get", "clinics/reports?from=2020-01-01")
         self.assertEqual(len(report["summary"]), 1)
         self.assertEqual(report["summary"][0]["totalWorks"], 1)
+        self.assertEqual(report["summary"][0]["distinctDoctors"], 2)
         self.assertEqual(report["byWorkType"][0]["workType"], "Coroa")
         self.assertEqual(report["monthly"][0]["totalOrders"], 1)
         self.assertEqual(len(send(other, "get", "patients")), 1)
