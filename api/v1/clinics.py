@@ -11,6 +11,7 @@ from apps.accounts.auth_service import is_mobile_token
 from apps.accounts.authentication import PI4TokenAuthentication
 from apps.accounts.models import ClinicMembership
 from apps.core.db05 import installed
+from apps.core.projections import ClinicProfile
 from apps.clinics.admin_service import (
     build_clinic_reports,
     create_clinic_record,
@@ -27,6 +28,8 @@ from . import directory
 
 
 def _web_actor_and_clinic(request):
+    if "Authorization" in request.headers:
+        return None, None, _error("forbidden", "Utilize a sessão Web em separado.", 403)
     raw_token = request.COOKIES.get(COOKIE_NAME)
     if not raw_token or is_mobile_token(raw_token):
         return None, None, _error("unauthenticated", "Autenticação necessária.", 401)
@@ -49,6 +52,8 @@ def _web_actor_and_clinic(request):
             membership = ClinicMembership.objects.select_related("clinic").get(user=actor.user)
         except ClinicMembership.DoesNotExist:
             return actor, None, _error("forbidden", "Utilizador sem clínica associada.", 403)
+        if installed() and not ClinicProfile.objects.filter(id=membership.clinic_id, active=True).exists():
+            return actor, None, _error("forbidden", "Clínica inativa.", 403)
         return actor, membership.clinic, None
 
     return actor, None, _error("forbidden", "Sem permissão para aceder a clínicas.", 403)

@@ -18,7 +18,8 @@ from .production import (
     _collaborator,
     _cursor_offset,
     _error,
-    _has_work_access,
+    _can_read,
+    _internal_actor,
     _is_eligible,
     _table_name,
     _workflow_tables_ready,
@@ -33,41 +34,21 @@ DOCUMENT_TYPES = {
     ".png": "image/png",
     ".stl": "model/stl",
 }
-COLLABORATION_TABLES = (
-    "production_notes",
-    "production_documents",
-    "production_notifications",
-)
-
-
-def _collaboration_tables_ready():
-    if not _workflow_tables_ready():
-        return False
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT " + ", ".join(
-                f"to_regclass(%s) IS NOT NULL AS ready_{index}"
-                for index in range(len(COLLABORATION_TABLES))
-            ),
-            [f"{settings.DB_SCHEMA}.{name}" for name in COLLABORATION_TABLES],
-        )
-        return all(cursor.fetchone())
 
 
 def _tables_unavailable():
     return _error("PRODUCTION_NOT_CONFIGURED", status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
-def _work_access(cursor, work_id, actor_id):
-    if not _is_eligible(cursor, actor_id) or not _has_work_access(
-        cursor, work_id, actor_id
-    ):
-        return False
-    return True
-
-
-def _require_work_access(cursor, work_id, actor_id):
-    if not _work_access(cursor, work_id, actor_id):
+def _require_work_access(cursor, work_id, actor, *, lock=False):
+    if lock:
+        cursor.execute(
+            f"SELECT work_id FROM {_table_name('production_workflows')} WHERE work_id=%s FOR UPDATE",
+            [work_id],
+        )
+        if cursor.fetchone() is None:
+            raise WorkflowError("NOT_FOUND", 404)
+    if not _can_read(cursor, work_id, actor):
         raise WorkflowError("NOT_FOUND", status.HTTP_404_NOT_FOUND)
 
 
@@ -217,16 +198,16 @@ def _validate_document(upload, extension):
 @api_view(["GET", "POST"])
 @parser_classes([JSONParser, MultiPartParser])
 def work_notes(request, work_id):
-    actor, denied = _collaborator(request)
+    actor, denied = _internal_actor(request)
     if denied is not None:
         return denied
     try:
-        if not _collaboration_tables_ready():
+        if not _workflow_tables_ready():
             return _tables_unavailable()
         if request.method == "GET":
             limit, offset = _cursor_offset(request)
             with connection.cursor() as cursor:
-                _require_work_access(cursor, work_id, actor.id)
+                _require_work_access(cursor, work_id, actor)
                 cursor.execute(
                     f"""
                     SELECT n.id, n.work_id, n.work_stage_id, n.author_user_id,
@@ -247,6 +228,7 @@ def work_notes(request, work_id):
         stage_id = body.get("stageId") if isinstance(body, dict) else None
         if (
             not isinstance(content, str)
+            or "\x00" in content
             or not content.strip()
             or len(content.strip()) > 4000
         ):
@@ -258,13 +240,7 @@ def work_notes(request, work_id):
                 return _upload_error()
         note_id = uuid.uuid4()
         with transaction.atomic(), connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT id FROM {_table_name('works')} WHERE id = %s FOR UPDATE",
-                [work_id],
-            )
-            if cursor.fetchone() is None:
-                raise WorkflowError("NOT_FOUND", status.HTTP_404_NOT_FOUND)
-            _require_work_access(cursor, work_id, actor.id)
+            _require_work_access(cursor, work_id, actor, lock=True)
             _validate_stage(cursor, work_id, stage_id)
             cursor.execute(
                 f"""
@@ -295,16 +271,16 @@ def work_notes(request, work_id):
 @api_view(["GET", "POST"])
 @parser_classes([JSONParser, MultiPartParser])
 def work_documents(request, work_id):
-    actor, denied = _collaborator(request)
+    actor, denied = _internal_actor(request)
     if denied is not None:
         return denied
     try:
-        if not _collaboration_tables_ready():
+        if not _workflow_tables_ready():
             return _tables_unavailable()
         if request.method == "GET":
             limit, offset = _cursor_offset(request)
             with connection.cursor() as cursor:
-                _require_work_access(cursor, work_id, actor.id)
+                _require_work_access(cursor, work_id, actor)
                 cursor.execute(
                     f"""
                     SELECT d.id, d.work_id, d.work_stage_id, d.uploaded_by_user_id,
@@ -321,7 +297,11 @@ def work_documents(request, work_id):
                 rows = [_document(row) for row in cursor.fetchall()]
             return Response(_page(limit, offset, rows))
 
+        with connection.cursor() as cursor:
+            _require_work_access(cursor, work_id, actor)
         body = request.data
+        if set(body) - {"file", "stageId"} or len(request.FILES.getlist("file")) != 1:
+            return _upload_error()
         upload = request.FILES.get("file")
         filename = _filename(getattr(upload, "name", None))
         if upload is None or filename is None:
@@ -349,13 +329,7 @@ def work_documents(request, work_id):
         persisted = False
         try:
             with transaction.atomic(), connection.cursor() as cursor:
-                cursor.execute(
-                    f"SELECT id FROM {_table_name('works')} WHERE id = %s FOR UPDATE",
-                    [work_id],
-                )
-                if cursor.fetchone() is None:
-                    raise WorkflowError("NOT_FOUND", status.HTTP_404_NOT_FOUND)
-                _require_work_access(cursor, work_id, actor.id)
+                _require_work_access(cursor, work_id, actor, lock=True)
                 _validate_stage(cursor, work_id, stage_id)
                 os.replace(temporary_path, final_path)
                 cursor.execute(
@@ -404,17 +378,17 @@ def work_documents(request, work_id):
 @never_cache
 @api_view(["GET"])
 def download_work_document(request, work_id, document_id):
-    actor, denied = _collaborator(request)
+    actor, denied = _internal_actor(request)
     if denied is not None:
         return denied
     try:
-        if not _collaboration_tables_ready():
+        if not _workflow_tables_ready():
             return _tables_unavailable()
         with connection.cursor() as cursor:
-            _require_work_access(cursor, work_id, actor.id)
+            _require_work_access(cursor, work_id, actor)
             cursor.execute(
                 f"""
-                SELECT original_name, media_type, storage_key
+                SELECT original_name, media_type, storage_key, size_bytes, sha256
                 FROM {_table_name('production_documents')}
                 WHERE id = %s AND work_id = %s
                 """,
@@ -428,8 +402,17 @@ def download_work_document(request, work_id, document_id):
         path = (root / row[2].hex).resolve(strict=True)
         if root not in path.parents or not path.is_file():
             return _error("PRIVATE_STORAGE_UNAVAILABLE", status.HTTP_503_SERVICE_UNAVAILABLE)
+        stream = path.open("rb")
+        try:
+            if os.fstat(stream.fileno()).st_size != row[3] or hashlib.file_digest(stream, "sha256").hexdigest() != row[4]:
+                stream.close()
+                return _error("PRIVATE_STORAGE_UNAVAILABLE", 503)
+            stream.seek(0)
+        except OSError:
+            stream.close()
+            raise
         response = FileResponse(
-            path.open("rb"),
+            stream,
             as_attachment=True,
             filename=row[0],
             content_type=row[1],
@@ -498,7 +481,7 @@ def notifications(request):
     if denied is not None:
         return denied
     try:
-        if not _collaboration_tables_ready():
+        if not _workflow_tables_ready():
             return _tables_unavailable()
         limit, offset = _cursor_offset(request)
         with connection.cursor() as cursor:
@@ -540,7 +523,7 @@ def mark_notification_read(request, notification_id):
     if denied is not None:
         return denied
     try:
-        if not _collaboration_tables_ready():
+        if not _workflow_tables_ready():
             return _tables_unavailable()
         with transaction.atomic(), connection.cursor() as cursor:
             if not _is_eligible(cursor, actor.id):
@@ -569,7 +552,7 @@ def mark_all_notifications_read(request):
     if denied is not None:
         return denied
     try:
-        if not _collaboration_tables_ready():
+        if not _workflow_tables_ready():
             return _tables_unavailable()
         with transaction.atomic(), connection.cursor() as cursor:
             if not _is_eligible(cursor, actor.id):

@@ -1,6 +1,8 @@
 import re
 import uuid
 
+from django.conf import settings
+
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from apps.core.db05 import installed
@@ -278,6 +280,19 @@ def update_user(user_id, payload, *, actor_id, required_role=None, rejected_role
         permissions = _permissions(payload.get("permissions"), old_permissions)
         clinic_id = payload.get("clinicId", old_clinic_id)
         clinic = _clinic(clinic_id) if role == ROLE_CLINIC else None
+
+        if (settings.PI4_OPERATIONAL_WORKFLOW_ENABLED and old_role == ROLE_COLLABORATOR
+                and (not active or role != ROLE_COLLABORATOR)):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT to_regclass('pi4.production_eligibilities')")
+                if cursor.fetchone()[0]:
+                    cursor.execute("SELECT active FROM pi4.production_eligibilities WHERE user_id=%s FOR UPDATE",
+                                   [user.id])
+                    cursor.execute("""SELECT 1 FROM pi4.stage_executions WHERE assigned_user_id=%s
+                                      AND status IN ('AVAILABLE','IN_PROGRESS','PAUSED') LIMIT 1""", [user.id])
+                    if cursor.fetchone():
+                        raise AdminOperationError("work_assigned", "Existem etapas atribuídas.", status=409)
+                    cursor.execute("UPDATE pi4.production_eligibilities SET active=false WHERE user_id=%s", [user.id])
 
         removes_active_admin = (
             user.id in active_admins and (not active or role != ROLE_ADMIN)

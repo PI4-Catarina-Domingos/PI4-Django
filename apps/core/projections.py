@@ -58,3 +58,35 @@ class AuditEntry(models.Model):
     class Meta:
         managed = False
         db_table = "admin_audit_events"
+
+
+class Patient(models.Model):
+    id = models.UUIDField(primary_key=True)
+    clinic_id = models.UUIDField()
+    name = models.TextField()
+    active = models.BooleanField()
+    revision = models.BigIntegerField()
+    created_at = models.DateTimeField()
+
+    class Meta:
+        managed = False
+        db_table = "patients"
+
+
+class OrderPatient(models.Model):
+    """Optional columns must not be loaded by the DB-05 order model."""
+    id = models.UUIDField(primary_key=True)
+    patient_id = models.UUIDField(null=True)
+
+    class Meta:
+        managed = False
+        db_table = "orders"
+
+
+class ProductionEligibility(models.Model):
+    user_id = models.UUIDField(primary_key=True)
+    active = models.BooleanField()
+
+    class Meta:
+        managed = False
+        db_table = "production_eligibilities"

@@ -1,11 +1,12 @@
 from uuid import uuid4
 
-from django.conf import settings
 from django.db import connection
 from django.db.models import Exists, OuterRef, Q
 
 from apps.catalog.models import WorkType, WorkTypeStage
-from apps.core.projections import ClinicProfile, OrderSummary, WorkSummary
+from apps.core.projections import ClinicProfile, OrderPatient, OrderSummary, Patient, WorkSummary
+from .operations import configured, registry_ready
+from .production import _workflow_tables_ready
 from apps.orders.models import Order, Work, WorkStage
 from .core_http import (
     Problem, allow, audit, by_active, endpoint, fields, found, identifier,
@@ -91,7 +92,12 @@ def detail(row, actor):
     works = Work.objects.filter(order_id=row.id).order_by("position")
     if actor.admin:
         works = works.prefetch_related("stages")
-    return {**summary(row), "works": [work_item(w, actor.admin) for w in works]}
+    result = {**summary(row), "works": [work_item(w, actor.admin) for w in works]}
+    if registry_ready() and (actor.clinic or actor.admin):
+        patient = OrderPatient.objects.get(pk=row.id).patient_id
+        if patient:
+            result["patient"]["id"] = patient
+    return result
 
 
 def insert_work(order_id, type_id, actor):
@@ -119,9 +125,10 @@ def lock_types(ids):
 def create_order(actor, body):
     allow(actor.orders)
     fields(body, {"doctor", "patient", "clinicId", "works"}, {"doctor", "patient"})
-    for key in ("doctor", "patient"):
-        fields(body[key], {"name"}, {"name"})
-    doctor, patient = (label(body[k]["name"]) for k in ("doctor", "patient"))
+    fields(body["doctor"], {"name"}, {"name"})
+    doctor = label(body["doctor"]["name"])
+    fields(body["patient"], {"name", "id"})
+    require(len(body["patient"]) == 1)
     works = body.get("works", [])
     require(isinstance(works, list) and len(works) <= 50)
     allow(not works or actor.works)
@@ -131,11 +138,24 @@ def create_order(actor, body):
         allow(actor.admin)
         clinic = identifier(clinic)
         require(ClinicProfile.objects.filter(id=clinic, active=True).exists())
+    patient_id = None
+    if "id" in body["patient"]:
+        allow(actor.admin)
+        configured(registry_ready())
+        patient_id = identifier(body["patient"]["id"])
+        require(clinic is not None)
+        found(Patient.objects.filter(id=patient_id, clinic_id=clinic, active=True).first())
+    else:
+        patient = label(body["patient"]["name"])
     lock_types(ids)
     pk = uuid4()
     with connection.cursor() as cursor:
-        cursor.execute("""INSERT INTO pi4.orders(id,clinic_id,doctor_name,patient_name)
-                          VALUES(%s,%s,%s,%s)""", [pk, clinic, doctor, patient])
+        if patient_id:
+            cursor.execute("""INSERT INTO pi4.orders(id,clinic_id,doctor_name,patient_id)
+                              VALUES(%s,%s,%s,%s)""", [pk, clinic, doctor, patient_id])
+        else:
+            cursor.execute("""INSERT INTO pi4.orders(id,clinic_id,doctor_name,patient_name)
+                              VALUES(%s,%s,%s,%s)""", [pk, clinic, doctor, patient])
     audit(actor, "ORDER", pk, "CREATE", ["doctor_name", "patient_name"] + (["clinic_id"] if clinic else []))
     for type_id in ids:
         insert_work(pk, type_id, actor)
@@ -153,11 +173,15 @@ def orders(request, actor, body):
     if term := search(request):
         rows = rows.filter(Q(doctor_name__icontains=term) | Q(patient_name__icontains=term)
                            | Q(clinic_name__icontains=term) | Q(id__icontains=term))
+    if "patientId" in request.GET:
+        configured(registry_ready())
+        linked = OrderPatient.objects.filter(patient_id=identifier(request.GET["patientId"]))
+        rows = rows.filter(id__in=linked.values("id"))
     if "status" in request.GET:
         require(request.GET["status"] in STATES)
         rows = rows.filter(status=request.GET["status"])
     return listing(request, rows, summary, {"createdAt": "created_at", "status": "status",
-                   "patient": "patient_name"}, "-createdAt", ["clinicId", "status"])
+                   "patient": "patient_name"}, "-createdAt", ["clinicId", "patientId", "status"])
 
 
 def locked(pk):
@@ -185,14 +209,12 @@ def order(request, actor, body, pk):
 @endpoint("PATCH")
 def status(request, actor, body, pk):
     allow(actor.admin)
-    if settings.PI4_DB_TARGET != "local" or connection.settings_dict["NAME"] != "pi4_core_test":
-        raise Problem(503, "NOT_CONFIGURED", "Transições de estado ainda não ativadas.")
+    configured(_workflow_tables_ready())
     fields(body, {"status"}, {"status"})
     require(body["status"] in STATES)
-    if locked(pk).status == body["status"]:
-        raise Problem(409, "CONFLICT", "A encomenda já se encontra nesse estado.")
+    found(Order.objects.filter(id=pk).first())
     with connection.cursor() as cursor:
-        cursor.execute("UPDATE pi4.orders SET status=%s WHERE id=%s", [body["status"], pk])
+        cursor.execute("CALL pi4.submit_order(%s,%s,%s)", [pk, actor.id, body["status"]])
     audit(actor, "ORDER", pk, "UPDATE", ["status"])
     return ok(detail(OrderSummary.objects.get(id=pk), actor))
 

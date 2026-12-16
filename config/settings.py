@@ -56,7 +56,7 @@ PI4_DB_TARGET = os.environ.get("PI4_DB_TARGET", "local")
 PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
 PI4_OPERATIONAL_WORKFLOW_ENABLED = (
     PI4_DB_TARGET == "local"
-    and os.environ.get("PI4_DB_NAME") == "pi4_operational_test"
+    and os.environ.get("PI4_DB_NAME") in {"pi4_operational_test", "pi4_core_test"}
     and os.environ.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true"
 )
 PI4_PRIVATE_DOCUMENT_ROOT = Path(

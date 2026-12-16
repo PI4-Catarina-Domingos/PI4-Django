@@ -31,7 +31,7 @@ from .clinic_profile import (
     clinic_patients,
 )
 
-from . import directory, orders
+from . import directory, operations, orders
 from .clinics import (
     clinic_item,
     clinic_orders,
@@ -46,6 +46,11 @@ urlpatterns = [
     path("v1/clinics/reports", clinic_reports, name="api-clinic-reports"),
     path("v1/clinics/<uuid:clinic_id>", clinic_item, name="api-clinic-detail"),
     path("v1/clinics/<uuid:clinic_id>/orders", clinic_orders, name="api-clinic-orders"),
+    path("v1/operations/capabilities", operations.capabilities),
+    path("v1/admin/eligibilities", operations.eligibilities),
+    path("v1/admin/eligibilities/<uuid:pk>", operations.eligibility),
+    path("v1/patient-records", operations.records),
+    path("v1/patient-records/<uuid:pk>", operations.record_detail),
     path("v1/patients", directory.patients),
     path("v1/patients/<uuid:pk>", directory.patients),
     path("v1/orders", orders.orders),

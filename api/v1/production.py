@@ -5,6 +5,7 @@ from django.db import DatabaseError, connection, transaction
 from django.db.models import Prefetch
 from django.views.decorators.cache import never_cache
 from rest_framework import serializers, status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.parsers import JSONParser
@@ -47,6 +48,26 @@ def _collaborator(request):
     return actor, None
 
 
+def _internal_actor(request):
+    """Web administration with CSRF or a mobile collaborator, never both."""
+    if COOKIE_NAME not in request.COOKIES or "Authorization" in request.headers:
+        return _collaborator(request)
+    try:
+        actor, denied = _admin(request)
+        if denied is None and request.method != "GET":
+            SessionAuthentication().enforce_csrf(request)
+        return actor, denied
+    except DatabaseError:
+        return None, _error("DATABASE_UNAVAILABLE", 503)
+
+
+def _can_read(cursor, work_id, actor):
+    if actor.role == "ADMIN":
+        cursor.execute(f"SELECT 1 FROM {_table_name('production_workflows')} WHERE work_id=%s", [work_id])
+        return cursor.fetchone() is not None
+    return _is_eligible(cursor, actor.id) and _has_work_access(cursor, work_id, actor.id)
+
+
 def _table_name(name):
     return f'"{settings.DB_SCHEMA}"."{name}"'
 
@@ -64,11 +85,14 @@ def _workflow_tables_ready():
         "production_events",
         "production_eligibilities",
         "production_event_reasons",
+        "production_notes",
+        "production_documents",
+        "production_notifications",
     )
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT " + ", ".join(
-                f"to_regclass(%s) IS NOT NULL AS ready_{index}"
+                f"coalesce(has_table_privilege(to_regclass(%s),'SELECT'),false) AS ready_{index}"
                 for index in range(len(names))
             ),
             [f"{settings.DB_SCHEMA}.{name}" for name in names],
@@ -122,6 +146,8 @@ def _workflow_unavailable():
 
 
 def _cursor_offset(request):
+    if any(len(values) != 1 or "\x00" in values[0] for _, values in request.GET.lists()):
+        raise WorkflowError("VALIDATION_ERROR", 400)
     limit_value = request.GET.get("limit", "20")
     cursor_value = request.GET.get("cursor")
     try:
@@ -129,7 +155,7 @@ def _cursor_offset(request):
         offset = int(cursor_value) if cursor_value is not None else 0
     except (TypeError, ValueError):
         raise WorkflowError("VALIDATION_ERROR", status.HTTP_400_BAD_REQUEST) from None
-    if not 1 <= limit <= 100 or offset < 0:
+    if not 1 <= limit <= 100 or not 0 <= offset <= 999999999:
         raise WorkflowError("VALIDATION_ERROR", status.HTTP_400_BAD_REQUEST)
     return limit, offset
 
@@ -263,17 +289,15 @@ def _snapshot_response(request, work_id, *, stages_only=False):
     return Response({"data": data})
 
 
-def _mobile_work_response(request, work_id, *, stages_only=False, executions=False):
-    actor, denied = _collaborator(request)
+def _operational_work_response(request, work_id, *, stages_only=False, executions=False):
+    actor, denied = _internal_actor(request)
     if denied is not None:
         return denied
     try:
         if not _workflow_tables_ready():
             return _workflow_unavailable()
         with connection.cursor() as cursor:
-            if not _is_eligible(cursor, actor.id) or not _has_work_access(
-                cursor, work_id, actor.id
-            ):
+            if not _can_read(cursor, work_id, actor):
                 return _error("NOT_FOUND", status.HTTP_404_NOT_FOUND)
             cursor.execute(
                 f"""
@@ -296,6 +320,17 @@ def _mobile_work_response(request, work_id, *, stages_only=False, executions=Fal
                 "typeName": work_row[4],
                 "revision": work_row[5],
             }
+            if not stages_only and not executions and actor.role == "COLLABORATOR":
+                cursor.execute(
+                    """SELECT u.id, u.display_name FROM pi4.production_eligibilities p
+                       JOIN pi4.users u ON u.id=p.user_id AND u.active
+                       JOIN pi4.user_roles r ON r.user_id=u.id AND r.role_code='COLLABORATOR'
+                       WHERE p.active AND u.id<>%s AND EXISTS (
+                         SELECT 1 FROM pi4.stage_executions e WHERE e.work_id=%s
+                         AND e.assigned_user_id=%s AND e.status='AVAILABLE'
+                       ) ORDER BY u.display_name,u.id""", [actor.id, work_id, actor.id],
+                )
+                work["recipients"] = [{"id": str(pk), "name": name} for pk, name in cursor.fetchall()]
             if stages_only:
                 cursor.execute(
                     f"""
@@ -458,7 +493,7 @@ def production_works(request):
 @api_view(["GET"])
 def work_snapshot(request, work_id):
     if "Authorization" in request.headers:
-        return _mobile_work_response(request, work_id)
+        return _operational_work_response(request, work_id)
     return _snapshot_response(request, work_id)
 
 
@@ -466,20 +501,20 @@ def work_snapshot(request, work_id):
 @api_view(["GET"])
 def work_stage_snapshots(request, work_id):
     if "Authorization" in request.headers:
-        return _mobile_work_response(request, work_id, stages_only=True)
+        return _operational_work_response(request, work_id, stages_only=True)
     return _snapshot_response(request, work_id, stages_only=True)
 
 
 @never_cache
 @api_view(["GET"])
 def work_executions(request, work_id):
-    return _mobile_work_response(request, work_id, executions=True)
+    return _operational_work_response(request, work_id, executions=True)
 
 
 @never_cache
 @api_view(["GET"])
 def work_events(request, work_id):
-    actor, denied = _collaborator(request)
+    actor, denied = _internal_actor(request)
     if denied is not None:
         return denied
     try:
@@ -487,9 +522,7 @@ def work_events(request, work_id):
             return _workflow_unavailable()
         limit, offset = _cursor_offset(request)
         with connection.cursor() as cursor:
-            if not _is_eligible(cursor, actor.id) or not _has_work_access(
-                cursor, work_id, actor.id
-            ):
+            if not _can_read(cursor, work_id, actor):
                 return _error("NOT_FOUND", status.HTTP_404_NOT_FOUND)
             cursor.execute(
                 f"""
@@ -540,11 +573,15 @@ def _command_body(request):
     except (ValueError, TypeError, AttributeError):
         raise WorkflowError("VALIDATION_ERROR", status.HTTP_422_UNPROCESSABLE_ENTITY) from None
     if (
-        action not in {"CLAIM", "START", "PAUSE", "RESUME", "COMPLETE", "FORWARD"}
+        not isinstance(action, str)
+        or action not in {"CLAIM", "START", "PAUSE", "RESUME", "COMPLETE", "FORWARD"}
         or not isinstance(revision, int)
         or isinstance(revision, bool)
         or revision < 1
     ):
+        raise WorkflowError("VALIDATION_ERROR", status.HTTP_422_UNPROCESSABLE_ENTITY)
+    action_fields = {"PAUSE": {"reason"}, "FORWARD": {"reason", "assigneeId"}, "COMPLETE": {"nextStageId"}}
+    if set(body) != {"action", "executionId", "expectedRevision"} | action_fields.get(action, set()):
         raise WorkflowError("VALIDATION_ERROR", status.HTTP_422_UNPROCESSABLE_ENTITY)
     return body, action, execution_id, revision
 
@@ -562,7 +599,7 @@ def execution_command(request, work_id):
         body, action, execution_id, expected_revision = _command_body(request)
         reason = body.get("reason", "")
         if action in {"PAUSE", "FORWARD"} and (
-            not isinstance(reason, str) or not reason.strip()
+            not isinstance(reason, str) or not reason.strip() or len(reason) > 1000 or "\x00" in reason
         ):
             raise WorkflowError("VALIDATION_ERROR", status.HTTP_422_UNPROCESSABLE_ENTITY)
         recipient = None
@@ -574,7 +611,9 @@ def execution_command(request, work_id):
 
         with transaction.atomic(), connection.cursor() as cursor:
             cursor.execute(
-                f"SELECT id FROM {_table_name('works')} WHERE id = %s FOR UPDATE",
+                f"""SELECT o.id FROM {_table_name('orders')} o
+                    JOIN {_table_name('works')} w ON w.order_id=o.id
+                    WHERE w.id=%s FOR UPDATE OF o""",
                 [work_id],
             )
             if cursor.fetchone() is None:
@@ -603,6 +642,12 @@ def execution_command(request, work_id):
             )
             executions = cursor.fetchall()
             selected = next((row for row in executions if row[0] == execution_id), None)
+            # Serialise with changes of eligibility, including cross-forwards.
+            cursor.execute(
+                f"""SELECT user_id FROM {_table_name('production_eligibilities')}
+                    WHERE user_id IN (%s,%s) ORDER BY user_id FOR SHARE""",
+                [actor.id, recipient],
+            )
             if not _is_eligible(cursor, actor.id):
                 raise WorkflowError("NOT_FOUND", status.HTTP_404_NOT_FOUND)
             if selected is None:
@@ -657,7 +702,7 @@ def execution_command(request, work_id):
                 current_status = "AVAILABLE"
             if not valid:
                 raise WorkflowError("INVALID_TRANSITION", status.HTTP_409_CONFLICT)
-            if action == "FORWARD" and not _is_eligible(cursor, recipient):
+            if action == "FORWARD" and (recipient == actor.id or not _is_eligible(cursor, recipient)):
                 raise WorkflowError("INVALID_RECIPIENT", status.HTTP_422_UNPROCESSABLE_ENTITY)
             if action == "PAUSE":
                 cursor.execute(
