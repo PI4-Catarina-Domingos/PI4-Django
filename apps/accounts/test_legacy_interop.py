@@ -1,7 +1,3 @@
-import shutil
-import subprocess
-
-from django.conf import settings
 from django.test import SimpleTestCase
 
 from apps.accounts.auth_service import verify_stored_password
@@ -9,32 +5,12 @@ from apps.accounts.auth_service import verify_stored_password
 
 class LegacyNodeInteroperabilityTests(SimpleTestCase):
     def test_node_generated_scrypt_verifies_in_django(self):
-        legacy_api = settings.BASE_DIR.parent / "PI4-API"
-        node = shutil.which("node")
-        if not node or not (legacy_api / "src" / "auth.ts").is_file() or not (
-            legacy_api / "node_modules" / "tsx"
-        ).is_dir():
-            self.skipTest("Requires Node and the sibling PI4-API with tsx installed.")
-
-        # Includes spaces around the password and a decomposed Unicode accent.
+        # Synthetic Node crypto.scrypt vector with the former backend's parameters.
         password = " Ca\u0301liceSintético9! "
-        result = subprocess.run(
-            [
-                node, "--import", "tsx", "--input-type=module", "-e",
-                """
-                import { readFileSync } from 'node:fs';
-                import { hashPassword } from './src/auth.ts';
-                process.stdout.write(await hashPassword(readFileSync(0, 'utf8')));
-                """,
-            ],
-            cwd=legacy_api,
-            input=password,
-            encoding="utf-8",
-            capture_output=True,
-            check=True,
-            timeout=20,
+        encoded = (
+            "scrypt$16384$8$1$0102030405060708090a0b0c0d0e0f10$"
+            "746a02e5c4185fca712cff4710cf4d01dc45c883822feaa3cb4f47e0b905722a"
         )
-
-        self.assertTrue(verify_stored_password(password, result.stdout))
-        self.assertFalse(verify_stored_password(password.strip(), result.stdout))
-        self.assertFalse(verify_stored_password("SintéticoIncorreto9!", result.stdout))
+        self.assertTrue(verify_stored_password(password, encoded))
+        self.assertFalse(verify_stored_password(password.strip(), encoded))
+        self.assertFalse(verify_stored_password("SintéticoIncorreto9!", encoded))
