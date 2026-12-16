@@ -1,6 +1,6 @@
 # API móvel do perfil Clínica
 
-A app Clínica usa as rotas de médicos e as coleções de [DB-05](API-V1.md) em `/api/v1/patients` e `/api/v1/orders`. Cada referência de paciente corresponde a uma encomenda. As rotas móveis anteriores descritas abaixo mantêm o agrupamento por nome por compatibilidade.
+A app Clínica usa as rotas de médicos e as coleções de [DB-05](API-V1.md) em `/api/v1/patients` e `/api/v1/orders`. Cada referência histórica de paciente corresponde a uma encomenda. Se `GET /api/v1/operations/capabilities` permitir patientRecords, a app também consulta `/api/v1/patient-records?active=true` e `/api/v1/orders?patientId={id}`. O detalhe da encomenda mostra o nome de cada trabalho sem etapas ou informação interna. As rotas móveis anteriores descritas abaixo mantêm o agrupamento por nome por compatibilidade.
 
 ## Estado implementado
 

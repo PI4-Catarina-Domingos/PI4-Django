@@ -3,6 +3,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+from django.conf import settings
 from django.db import connection, connections
 from django.test import Client
 from django.utils import timezone
@@ -76,10 +77,15 @@ class CoreCases(unittest.TestCase):
         self.assertEqual(send(other, "get", "patients/" + order["id"])["orderId"], order["id"])
         self.assertNotIn("stages", send(other, "get", "orders/" + order["id"])["works"][0])
         bearer = {"HTTP_AUTHORIZATION": "Bearer " + create_session(user, mobile=True)[1]}
+        legacy = f"clinics/{self.a}/orders"
+        self.assertEqual(send(other, "get", legacy)[0]["id"], order["id"])
+        send(other, "get", f"clinics/{self.b}/orders", expected=403)
+        send(other, "get", legacy, expected=403, **bearer)
         send(other, "get", "orders", expected=403, **bearer)
         self.assertEqual(len(send(Client(), "get", "orders", **bearer)), 1)
         send(self.client, "patch", "clinics/" + self.a, {"active": False})
         send(other, "get", "orders", expected=403)
+        send(other, "get", legacy, expected=403)
         send(Client(), "get", "mobile/clinic/patients", expected=403, **bearer)
 
     def test_catalog_snapshots_pagination_and_order_commands(self):
@@ -95,10 +101,13 @@ class CoreCases(unittest.TestCase):
         self.post(url + "/works", {"workTypeId": kind["id"]}, 422)
         self.assertEqual(send(self.client, "get", url)["works"], [work])
         self.assertEqual(send(self.client, "get", "admin/works?orderId=" + order["id"])[0]["stageCount"], 2)
-        send(self.client, "patch", url + "/status", {"status": "Aceite"}, 409)
-        for status in ("Por aceitar", "Aceite", "Em processamento", "Concluído"):
-            send(self.client, "patch", url + "/status", {"status": status})
-        self.assertEqual(send(self.client, "get", url)["status"], "Concluído")
+        enabled = settings.PI4_OPERATIONAL_WORKFLOW_ENABLED
+        send(self.client, "patch", url + "/status", {"status": "Aceite"}, 409 if enabled else 503)
+        if enabled:
+            for status in ("Por aceitar", "Aceite"):
+                send(self.client, "patch", url + "/status", {"status": status})
+            send(self.client, "patch", url + "/status", {"status": "Em processamento"}, 409)
+            self.assertEqual(send(self.client, "get", url)["status"], "Aceite")
         self.assertGreater(send(self.client, "get", "dashboard")["orders"], 0)
         send(self.client, "get", "orders?limit=-1", expected=422)
         self.assertEqual(len(send(self.client, "get", "orders?q=Teste&limit=1&sort=-createdAt")), 1)
@@ -180,3 +189,139 @@ class CoreCases(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sorted(pool.map(associate, (self.a, self.b))), [200, 409])
+
+
+    def test_operational_guards_and_patient_history(self):
+        enabled = settings.PI4_OPERATIONAL_WORKFLOW_ENABLED
+        _, clinic = self.account("CLINIC", self.a)
+        _, other = self.account("CLINIC", self.b)
+        self.assertEqual(send(self.client, "get", "operations/capabilities"),
+                         {"patientRecords": enabled, "workflow": enabled})
+        self.assertFalse(send(clinic, "get", "operations/capabilities")["workflow"])
+        send(clinic, "get", "admin/eligibilities", expected=403)
+        body = {"name": "Homónimo", "clinicId": self.a}
+        send(clinic, "post", "patient-records", body, 403)
+        if not enabled:
+            self.post("patient-records", body, 503)
+            send(self.client, "get", "admin/eligibilities", expected=503)
+            return
+        first, second = [self.post("patient-records", body) for _ in range(2)]
+        self.assertNotEqual(first["id"], second["id"])
+        path = "patient-records/" + first["id"]
+        send(other, "get", path, expected=404)
+        send(other, "get", "patient-records?clinicId=" + self.a, expected=404)
+        send(clinic, "patch", path, {"active": False, "expectedRevision": 1}, 403)
+        data = {**ORDER, "clinicId": self.a, "patient": {"id": first["id"]}}
+        self.post("orders", {**data, "clinicId": self.b}, 404)
+        order = self.post("orders", data)
+        self.assertEqual(order["patient"], {"name": "Homónimo", "id": first["id"]})
+        update = {"name": "Retificado", "expectedRevision": 1}
+        send(self.client, "patch", path, update)
+        send(self.client, "patch", path, update, 409)
+        self.assertEqual(send(clinic, "get", path)["name"], "Retificado")
+        self.assertEqual(send(clinic, "get", "orders/" + order["id"])["patient"]["name"], "Homónimo")
+        self.assertEqual(send(clinic, "get", "orders?patientId=" + second["id"]), [])
+        self.assertEqual(len(send(clinic, "get", "orders?patientId=" + first["id"])), 1)
+        send(self.client, "patch", path, {"active": False, "expectedRevision": 2})
+        self.post("orders", data, 404)
+        self.assertEqual(len(send(clinic, "get", "patient-records?active=true&q=Hom")), 1)
+
+    def test_runtime_acceptance_collaboration_and_concurrent_completion(self):
+        if not settings.PI4_OPERATIONAL_WORKFLOW_ENABLED:
+            self.assertFalse(send(self.client, "get", "operations/capabilities")["workflow"])
+            return
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from pathlib import Path
+        from threading import Barrier
+        from unittest.mock import patch
+        from django.db import DatabaseError
+
+        user, _ = self.account("COLLABORATOR")
+        recipient, _ = self.account("COLLABORATOR")
+        _, clinic = self.account("CLINIC", self.a)
+        auth = {"HTTP_AUTHORIZATION": "Bearer " + create_session(user, mobile=True)[1]}
+        mobile = Client(enforce_csrf_checks=True)
+        self.assertFalse(send(mobile, "get", "works/capabilities", **auth)["available"])
+        for person in (user, recipient):
+            send(self.client, "patch", f"admin/eligibilities/{person.id}", {"active": True})
+        page = self.client.get(BASE + "admin/eligibilities?eligible=true&limit=1&q=Sint").json()
+        self.assertTrue(page["page"]["hasMore"])
+        self.assertTrue(page["data"][0]["eligible"])
+        send(self.client, "get", "admin/eligibilities?eligible=0", expected=422)
+        send(self.client, "post", "admin/eligibilities", {}, 405)
+        self.assertTrue(send(mobile, "get", "works/capabilities", **auth)["available"])
+        send(self.client, "patch", f"admin/eligibilities/{self.admin.id}", {"active": True}, 404)
+        kind = self.post("work-types", {"name": "Tipo", "stages": ["Única"]})
+        order = self.post("orders", {**ORDER, "clinicId": self.a})
+        url = "orders/" + order["id"]
+        send(self.client, "patch", url + "/status", {"status": "Por aceitar"})
+        accept = {"status": "Aceite"}
+        send(self.client, "patch", url + "/status", accept, 409)
+        self.assertEqual(send(self.client, "get", url)["status"], "Por aceitar")
+        works = [self.post(url + "/works", {"workTypeId": kind["id"]}) for _ in range(2)]
+        with patch("api.v1.orders.audit", side_effect=DatabaseError):
+            send(self.client, "patch", url + "/status", accept, 503)
+        self.assertEqual(send(self.client, "get", url)["status"], "Por aceitar")
+        send(self.client, "patch", url + "/status", accept)
+        send(self.client, "patch", url + "/status", accept, 409)
+        self.post(url + "/works", {"workTypeId": kind["id"]}, 409)
+        commands = []
+        for work in works:
+            base = "works/" + work["id"]
+            for suffix in ("", "/stages", "/executions", "/events", "/notes", "/documents"):
+                send(clinic, "get", base + suffix, expected=403)
+            execution, = send(self.client, "get", base + "/executions")
+            path = base + "/execution-commands"
+            cmd = {"action": "CLAIM", "executionId": execution["id"], "expectedRevision": 1}
+            send(mobile, "post", path, {**cmd, "action": []}, 422, **auth)
+            send(mobile, "post", path, cmd, **auth)
+            send(mobile, "post", path, cmd, 409, **auth)
+            people = send(mobile, "get", base, **auth)["recipients"]
+            self.assertIn(str(recipient.id), {p["id"] for p in people})
+            self.assertNotIn(str(user.id), {p["id"] for p in people})
+            send(mobile, "post", path, {**cmd, "action": "START", "expectedRevision": 2}, **auth)
+            send(mobile, "post", path, {**cmd, "action": "COMPLETE", "expectedRevision": 3}, 422, **auth)
+            commands.append((path, {**cmd, "action": "COMPLETE", "expectedRevision": 3, "nextStageId": None}))
+
+        send(self.client, "patch", f"admin/eligibilities/{user.id}", {"active": False}, 409)
+        send(self.client, "patch", f"admin/users/{user.id}", {"active": False}, 409)
+        self.assertEqual(send(clinic, "get", url)["status"], "Em processamento")
+        admin = Client(enforce_csrf_checks=True)
+        admin.cookies = self.client.cookies.copy()
+        token = admin.get(BASE + "auth/csrf").json()["csrfToken"]
+        send(admin, "post", base + "/notes", {"content": "Teste"}, 403)
+        send(admin, "post", base + "/notes", {"content": "Interna"}, 201, HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(send(mobile, "get", base + "/notes", **auth)[0]["content"], "Interna")
+        upload = admin.post(BASE + base + "/documents", {
+            "file": SimpleUploadedFile("teste.pdf", b"%PDF-1.4 test %%EOF"),
+        }, HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(upload.status_code, 201, upload.content)
+        document = upload.json()["data"]
+        doc_url = document["downloadUrl"]
+        self.assertEqual(clinic.get(doc_url).status_code, 403)
+        response = mobile.get(doc_url, **auth)
+        self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.4 test %%EOF")
+        (Path(settings.PI4_PRIVATE_DOCUMENT_ROOT) / document["id"].replace("-", "")).write_bytes(b"damaged")
+        self.assertEqual(mobile.get(doc_url, **auth).status_code, 503)
+        alerts = send(mobile, "get", "notifications", **auth)
+        self.assertTrue({"NOTE_ADDED", "DOCUMENT_ADDED"} <= {row["type"] for row in alerts})
+        send(mobile, "post", "notifications/read-all", {}, **auth)
+        self.assertEqual(mobile.get(BASE + "notifications", **auth).json()["unreadCount"], 0)
+
+        barrier = Barrier(2)
+
+        def finish(args):
+            try:
+                barrier.wait(timeout=5)
+                return send(Client(), "post", *args, **auth)["status"]
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(finish, commands)), ["COMPLETED", "COMPLETED"])
+        self.assertEqual(send(clinic, "get", url)["status"], "Concluído")
+        self.assertEqual([e["operation"] for e in send(self.client, "get", base + "/events")],
+                         ["COMPLETE", "START", "CLAIM"])
+        send(self.client, "patch", f"admin/eligibilities/{user.id}", {"active": False})
+        send(mobile, "get", base + "/notes", expected=404, **auth)
+        send(mobile, "get", "notifications", expected=403, **auth)

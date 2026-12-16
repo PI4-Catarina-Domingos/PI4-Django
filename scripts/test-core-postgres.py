@@ -1,9 +1,10 @@
-"""DB-05 acceptance on disposable PostgreSQL. No service or Neon credentials."""
+"""DB-05 and OP-01 acceptance on disposable PostgreSQL. No service or Neon credentials."""
 import os
 import runpy
 import secrets
 import subprocess
 import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,17 +18,39 @@ helpers = runpy.run_path(str(here / "test-abd-postgres.py"))
 repo = helpers["DATABASE_REPO"]
 connect = helpers["connect"]
 runtime = "pi4_runtime_development"
+operational = "--db05" not in sys.argv
 clean, upgrade = "pi4_core_test", "pi4_upgrade_test"
 
 
-def migrate(database, target=None):
+def migrate(database, target=None, *, expect_failure=False):
     command = ["node", "scripts/migrate.mjs"]
     if target:
         command += ["--to", target]
-    subprocess.run(command, cwd=repo, check=True, env={
+    result = subprocess.run(command, cwd=repo, check=not expect_failure, capture_output=expect_failure, env={
         **os.environ, "DB_TARGET": "local",
         "DATABASE_URL": f"postgresql://pi4test:{password}@127.0.0.1:{port}/{database}",
     })
+    if expect_failure:
+        assert result.returncode != 0 and b"MIGRATION_FAILED" in result.stderr
+
+
+def verify_failed_upgrade():
+    # A name collision in 013 must also undo 011 and 012 and their ledger records.
+    with connect(port, password, database=upgrade) as owner:
+        owner.execute("CREATE TABLE pi4.production_notes (collision boolean)")
+    migrate(upgrade, "013_operational_collaboration.sql", expect_failure=True)
+    with connect(port, password, database=upgrade) as owner:
+        assert owner.execute("""SELECT count(*),to_regclass('pi4.patients'),
+            to_regclass('pi4.stage_executions') FROM pi4.schema_migrations""").fetchone() == (10, None, None)
+        assert owner.execute("SELECT status,patient_name FROM pi4.orders").fetchone() == ("Novo", "P")
+        owner.execute("DROP TABLE pi4.production_notes")
+        original = owner.execute("SELECT sha256 FROM pi4.schema_migrations WHERE name='010_abd_api.sql'").fetchone()[0]
+        owner.execute("UPDATE pi4.schema_migrations SET sha256='invalid' WHERE name='010_abd_api.sql'")
+    migrate(upgrade, "013_operational_collaboration.sql", expect_failure=True)
+    with connect(port, password, database=upgrade) as owner:
+        assert owner.execute("SELECT count(*) FROM pi4.schema_migrations").fetchone() == (10,)
+        owner.execute("UPDATE pi4.schema_migrations SET sha256=%s WHERE name='010_abd_api.sql'", [original])
+    print("OP-01 migration rollback and checksum rejection passed")
 
 
 def install():
@@ -49,15 +72,21 @@ def install():
     previous = next((repo / "proposals").glob("*neon-runtime-role.sql")).read_text(encoding="utf-8")
     grants = previous[previous.index("GRANT USAGE"):previous.index("-- Estes REVOKE")]
     for name in (clean, upgrade):
-        migrate(name)
-        migrate(name)
+        if name == upgrade or not operational:
+            migrate(name, "010_abd_api.sql")
+        if name == upgrade and operational:
+            verify_failed_upgrade()
+        target = "013_operational_collaboration.sql" if operational else "010_abd_api.sql"
+        migrate(name, target)
+        migrate(name, target)
         with connect(port, password, database=name) as db:
             db.execute(grants)
             db.execute("GRANT EXECUTE ON FUNCTION pi4.admin_audit_changed_fields_valid(text,text,jsonb) TO pi4_runtime_development")
             db.execute((repo / "scripts/db05-runtime.sql").read_text(encoding="utf-8"))
-            if name == clean:
-                db.execute("GRANT UPDATE(status) ON pi4.orders TO pi4_runtime_development")
-            assert db.execute("SELECT count(*) FROM pi4.schema_migrations").fetchone() == (10,)
+            if operational:
+                db.execute((repo / "scripts/op01-runtime.sql").read_text(encoding="utf-8"))
+                assert not db.execute("SELECT EXISTS(SELECT FROM pi4.production_workflows)").fetchone()[0]
+            assert db.execute("SELECT count(*) FROM pi4.schema_migrations").fetchone() == (13 if operational else 10,)
             if name == upgrade:
                 assert db.execute("SELECT status,work_count FROM pi4.v_orders_summary").fetchone() == ("Novo", 1)
                 assert db.execute("SELECT name_snapshot FROM pi4.work_stages").fetchone() == ("Histórico",)
@@ -88,15 +117,30 @@ class DatabaseCases(unittest.TestCase):
         ):
             with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db.transaction():
                 self.db.execute(statement)
+        if operational:
+            for statement in (
+                "INSERT INTO pi4.production_workflows DEFAULT VALUES",
+                "INSERT INTO pi4.stage_executions DEFAULT VALUES",
+                "UPDATE pi4.production_events SET operation='START'",
+                "DELETE FROM pi4.production_notes", "TRUNCATE pi4.production_documents",
+                "INSERT INTO pi4.production_notifications DEFAULT VALUES",
+                "UPDATE pi4.orders SET patient_id=NULL", "UPDATE pi4.patients SET clinic_id=NULL",
+            ):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db.transaction():
+                    self.db.execute(statement)
         for statement, error in (
-            ("UPDATE pi4.orders SET status='Aceite' WHERE id=%s", psycopg.errors.CheckViolation),
+            ("UPDATE pi4.orders SET status='Aceite' WHERE id=%s", psycopg.errors.InsufficientPrivilege),
             ("INSERT INTO pi4.orders(id,doctor_name,patient_name) VALUES(%s,'D','P')", psycopg.errors.UniqueViolation),
             ("INSERT INTO pi4.orders(id,doctor_name,patient_name) VALUES(gen_random_uuid(),' ','P')", psycopg.errors.CheckViolation),
             ("INSERT INTO pi4.works(id,order_id,work_type_id) VALUES(gen_random_uuid(),gen_random_uuid(),%s)", psycopg.errors.ForeignKeyViolation),
         ):
             with self.assertRaises(error), self.db.transaction():
                 self.db.execute(statement, (self.kind if 'works' in statement else self.order,) if '%s' in statement else ())
-        self.db.execute("UPDATE pi4.orders SET status='Por aceitar' WHERE id=%s", (self.order,))
+        self.db.commit()
+        with connect(port, password, database=clean) as owner:
+            with self.assertRaises(psycopg.errors.CheckViolation), owner.transaction():
+                owner.execute("UPDATE pi4.orders SET status='Aceite' WHERE id=%s", (self.order,))
+            owner.execute("UPDATE pi4.orders SET status='Por aceitar' WHERE id=%s", (self.order,))
         self.assertEqual(self.db.execute("SELECT status FROM pi4.v_orders_summary WHERE id=%s", (self.order,)).fetchone(), ("Por aceitar",))
 
     def test_concurrent_append_and_immutable_history(self):
@@ -123,7 +167,6 @@ class DatabaseCases(unittest.TestCase):
 def exercise_clients():
     import json
     import shutil
-    import tempfile
     from threading import Thread
     from wsgiref.simple_server import make_server
     from django.core.wsgi import get_wsgi_application
@@ -132,14 +175,20 @@ def exercise_clients():
     fixture = CoreCases("test_clinics_reports_and_scope")
     fixture.setUp()
     user, _ = fixture.account("CLINIC", fixture.a)
+    collaborator, _ = fixture.account("COLLABORATOR")
     for name, clinic in [("A", fixture.a), ("B", fixture.b)]:
         send(fixture.client, "post", "admin/doctors", {
             "name": f"Dra. Clínica {name}", "email": f"clinic-{name}@example.test",
             "licenseNumber": f"TEST-{name}", "specialty": "Teste", "phone": "912345678",
             "clinicIds": [clinic],
         }, 201)
+        patient = {"name": f"Paciente {name}"}
+        if operational:
+            pk = fixture.post("patient-records", {**patient, "clinicId": clinic})["id"]
+            patient = {"id": pk}
+        kind = fixture.post("work-types", {"name": f"Trabalho {name}", "stages": ["Etapa interna"]})
         fixture.post("orders", {"clinicId": clinic, "doctor": {"name": "Teste"},
-                                "patient": {"name": f"Paciente {name}"}})
+                                "patient": patient, "works": [{"workTypeId": kind["id"]}]})
     with make_server("127.0.0.1", 0, get_wsgi_application()) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -151,27 +200,44 @@ def exercise_clients():
                                    "PI4_TEST_CLINIC": user.email,
                                    "PI4_TEST_PASSWORD": "Synthetic!Password2026",
                                    "PI4_TEST_ORIGIN": f"http://127.0.0.1:{server.server_port}"})
-            if "--clinic" in sys.argv:
+            def android(flavor, test, account, **extras):
                 with tempfile.TemporaryDirectory() as temp:
-                    config = Path(temp) / "clinic.json"
+                    config = Path(temp) / "android.json"
                     config.write_text(json.dumps({
                         "PI4_API_BASE_URL": f"http://10.0.2.2:{server.server_port}/api/v1",
-                        "PI4_TEST_EMAIL": user.email, "PI4_TEST_PASSWORD": "Synthetic!Password2026",
+                        "PI4_TEST_EMAIL": account.email, "PI4_TEST_PASSWORD": "Synthetic!Password2026",
+                        **extras,
                     }), encoding="utf-8")
-                    subprocess.run([shutil.which("flutter"), "test", "integration_test/clinic_acceptance_test.dart",
-                                    "--flavor", "clinica", "-d", os.environ["PI4_ANDROID_DEVICE"],
+                    subprocess.run([shutil.which("flutter"), "test", f"integration_test/{test}_acceptance_test.dart",
+                                    "--flavor", flavor, "-d", os.environ.get("PI4_ANDROID_DEVICE", "emulator-5554"),
                                     f"--dart-define-from-file={config}"], check=True, timeout=600,
                                    cwd=repo.parent / "PI4-Mobile-Clinica/mobile_colaborador")
+
+            if "--clinic" in sys.argv:
+                android("clinica", "clinic", user, PI4_TEST_REGISTRY=operational)
+            if "--collaborator" in sys.argv:
+                recipient, _ = fixture.account("COLLABORATOR")
+                for person in (collaborator, recipient):
+                    send(fixture.client, "patch", f"admin/eligibilities/{person.id}", {"active": True})
+                kind = fixture.post("work-types", {"name": "Nome na captura", "stages": ["Preparação", "Revisão"]})
+                order = fixture.post("orders", {"doctor": {"name": "D"}, "patient": {"name": "P"},
+                                                "works": [{"workTypeId": kind["id"]}]})
+                for status in ("Por aceitar", "Aceite"):
+                    send(fixture.client, "patch", "orders/" + order["id"] + "/status", {"status": status})
+                android("colaborador", "operational", collaborator,
+                        PI4_TEST_FORWARD_EMAIL=recipient.email, PI4_TEST_FORWARD_USER_ID=str(recipient.id))
         finally:
             server.shutdown()
             thread.join()
 
 
 if __name__ == "__main__":
+    if not operational and "--collaborator" in sys.argv:
+        raise SystemExit("O teste do colaborador requer OP-01.")
     for key in list(os.environ):
         if key.startswith(("PG", "NEON_")) or key == "MIGRATION_TARGET":
             del os.environ[key]
-    with helpers["cluster"]() as (port, password):
+    with helpers["cluster"]() as (port, password), tempfile.TemporaryDirectory() as documents:
         web_password = secrets.token_hex(32)
         install()
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(DatabaseCases)
@@ -180,7 +246,9 @@ if __name__ == "__main__":
             os.environ.update(DJANGO_SETTINGS_MODULE="config.settings", DJANGO_ALLOWED_HOSTS="testserver,127.0.0.1,10.0.2.2",
                               PI4_DB_TARGET="local", PI4_DB_SCHEMA="pi4", PI4_DB_NAME=clean,
                               PI4_DB_HOST="127.0.0.1", PI4_DB_PORT=str(port), PI4_DB_USER=runtime,
-                              PI4_DB_PASSWORD=web_password, PI4_ADMIN_AUDIT_ENABLED="true")
+                              PI4_DB_PASSWORD=web_password, PI4_ADMIN_AUDIT_ENABLED="true",
+                              PI4_OPERATIONAL_WORKFLOW_ENABLED="true" if operational else "false",
+                              PI4_PRIVATE_DOCUMENT_ROOT=documents)
             import django
             django.setup()
             from core_http_cases import CoreCases
@@ -189,7 +257,7 @@ if __name__ == "__main__":
         if "--sql-only" not in sys.argv:
             from django.db import connections
             try:
-                if ok and {"--web", "--clinic"}.intersection(sys.argv):
+                if ok and {"--web", "--clinic", "--collaborator"}.intersection(sys.argv):
                     exercise_clients()
             finally:
                 connections.close_all()

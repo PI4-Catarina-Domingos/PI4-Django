@@ -13,11 +13,19 @@ from django.conf import settings
 from django.db import DatabaseError
 
 from apps.accounts.auth_service import create_session
-from apps.orders.models import WorkStage
 from .test_production import ProductionHttpScenarios
 
 
 class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
+    def activate(self, work):
+        with connection.cursor() as cursor:
+            for status in ("Por aceitar", "Aceite"):
+                cursor.execute("CALL pi4.submit_order(%s,%s,%s)", [work.order_id, self.admin.id, status])
+            cursor.execute("""SELECT e.id FROM pi4.stage_executions e
+                              JOIN pi4.work_stages s ON s.id=e.work_stage_id
+                              WHERE e.work_id=%s ORDER BY s.position""", [work.id])
+            return [row[0] for row in cursor.fetchall()]
+
     def test_full_persistent_workflow_and_guards(self):
         second = self.make_user("COLLABORATOR")
         not_eligible = self.make_user("COLLABORATOR")
@@ -26,7 +34,7 @@ class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
         auth_a = {"HTTP_AUTHORIZATION": f"Bearer {token_a}"}
         auth_b = {"HTTP_AUTHORIZATION": f"Bearer {token_b}"}
         stages = list(self.work.stages.order_by("position", "id"))
-        execution_ids = [uuid.uuid4(), uuid.uuid4()]
+        execution_ids = self.activate(self.work)
 
         with connection.cursor() as cursor:
             cursor.execute(
@@ -35,27 +43,6 @@ class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
                 """,
                 [self.collaborator.id, second.id],
             )
-            cursor.execute(
-                """
-                INSERT INTO pi4.production_workflows (work_id, activated_by_user_id)
-                VALUES (%s, %s)
-                """,
-                [self.work.id, self.admin.id],
-            )
-            for index, stage in enumerate(stages):
-                cursor.execute(
-                    """
-                    INSERT INTO pi4.stage_executions
-                      (id, work_id, work_stage_id, status)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    [
-                        execution_ids[index],
-                        self.work.id,
-                        stage.id,
-                        "AVAILABLE" if index == 0 else "BLOCKED",
-                    ],
-                )
 
         capabilities = self.client.get("/api/v1/works/capabilities", **auth_a)
         self.assertEqual(capabilities.status_code, 200)
@@ -303,7 +290,7 @@ class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
     def test_persistent_notes_private_documents_and_notifications(self):
         second = self.make_user("COLLABORATOR")
         stages = list(self.work.stages.order_by("position", "id"))
-        execution_ids = [uuid.uuid4(), uuid.uuid4()]
+        execution_ids = self.activate(self.work)
         with connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -311,27 +298,6 @@ class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
                 """,
                 [self.collaborator.id, second.id],
             )
-            cursor.execute(
-                """
-                INSERT INTO pi4.production_workflows (work_id, activated_by_user_id)
-                VALUES (%s, %s)
-                """,
-                [self.work.id, self.admin.id],
-            )
-            for index, stage in enumerate(stages):
-                cursor.execute(
-                    """
-                    INSERT INTO pi4.stage_executions
-                      (id, work_id, work_stage_id, status)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    [
-                        execution_ids[index],
-                        self.work.id,
-                        stage.id,
-                        "AVAILABLE" if index == 0 else "BLOCKED",
-                    ],
-                )
 
         _, token = create_session(self.collaborator, mobile=True)
         _, other_token = create_session(second, mobile=True)
@@ -590,41 +556,10 @@ class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
     def test_server_search_combined_filters_pagination_and_ordering(self):
         second_work = self.make_work()
         works = [self.work, second_work]
-        stages_by_work = {
-            work.id: list(work.stages.order_by("position", "id"))
-            for work in works
-        }
-        execution_ids = {
-            work.id: [uuid.uuid4(), uuid.uuid4()]
-            for work in works
-        }
+        execution_ids = {work.id: self.activate(work) for work in works}
         with connection.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO pi4.production_eligibilities (user_id) VALUES (%s)",
-                [self.collaborator.id],
-            )
-            for work in works:
-                cursor.execute(
-                    """
-                    INSERT INTO pi4.production_workflows (work_id, activated_by_user_id)
-                    VALUES (%s, %s)
-                    """,
-                    [work.id, self.admin.id],
-                )
-                for index, stage in enumerate(stages_by_work[work.id]):
-                    cursor.execute(
-                        """
-                        INSERT INTO pi4.stage_executions
-                          (id, work_id, work_stage_id, status)
-                        VALUES (%s, %s, %s, %s)
-                        """,
-                        [
-                            execution_ids[work.id][index],
-                            work.id,
-                            stage.id,
-                            "AVAILABLE" if index == 0 else "BLOCKED",
-                        ],
-                    )
+            cursor.execute("INSERT INTO pi4.production_eligibilities (user_id) VALUES (%s)",
+                           [self.collaborator.id])
 
         _, token = create_session(self.collaborator, mobile=True)
         auth = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
