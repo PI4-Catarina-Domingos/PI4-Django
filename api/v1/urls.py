@@ -32,13 +32,20 @@ from .clinic_profile import (
 )
 
 from . import directory, orders
+from .clinics import (
+    clinic_item,
+    clinic_orders,
+    clinic_reports,
+    clinics_collection,
+)
 
 urlpatterns = [
     path("v1/auth/clinics/<uuid:pk>", directory.clinic_identity),
     path("v1/auth/mobile/clinics/<uuid:pk>", directory.clinic_identity, {"mobile": True}),
-    path("v1/clinics", directory.clinics),
-    path("v1/clinics/reports", directory.reports),
-    path("v1/clinics/<uuid:pk>", directory.clinic),
+    path("v1/clinics", clinics_collection, name="api-clinics"),
+    path("v1/clinics/reports", clinic_reports, name="api-clinic-reports"),
+    path("v1/clinics/<uuid:clinic_id>", clinic_item, name="api-clinic-detail"),
+    path("v1/clinics/<uuid:clinic_id>/orders", clinic_orders, name="api-clinic-orders"),
     path("v1/patients", directory.patients),
     path("v1/patients/<uuid:pk>", directory.patients),
     path("v1/orders", orders.orders),
@@ -117,4 +124,5 @@ urlpatterns = [
         clinic_odontogram,
         name="api-clinic-odontogram",
     ),
+
 ]
