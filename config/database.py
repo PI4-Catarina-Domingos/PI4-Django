@@ -12,6 +12,17 @@ NEON_DEVELOPMENT_BRANCH = "br-icy-hall-bjuudymk"
 NEON_RUNTIME_ROLE = "pi4_runtime_development"
 
 
+def workflow_allowed(env, target):
+    if target == "local":
+        return (env.get("PI4_DB_NAME") in {"pi4_operational_test", "pi4_core_test"}
+                and env.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true")
+    # Whether the database has activated the workflow is checked with the runtime connection.
+    return (target == "neon"
+            and env.get("PI4_NEON_BRANCH_ID") == NEON_DEVELOPMENT_BRANCH
+            and env.get("PI4_NEON_READ_ONLY", "true").lower() == "false"
+            and env.get("PI4_OPERATIONAL_WORKFLOW_ENABLED", "true") == "true")
+
+
 def database_for_target(env, target, schema):
     if target == "test":
         return {

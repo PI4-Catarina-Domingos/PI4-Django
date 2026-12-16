@@ -90,8 +90,11 @@ def _workflow_tables_ready():
         "production_notifications",
     )
     with connection.cursor() as cursor:
+        # Recheck the effective execution grant on every connection, including pooled sessions.
+        # The procedure may be absent on DB-05. A NULL result keeps the module disabled.
         cursor.execute(
-            "SELECT " + ", ".join(
+            "SELECT has_function_privilege(to_regprocedure('pi4.submit_order(uuid,uuid,text)'), 'EXECUTE'), "
+            + ", ".join(
                 f"coalesce(has_table_privilege(to_regclass(%s),'SELECT'),false) AS ready_{index}"
                 for index in range(len(names))
             ),

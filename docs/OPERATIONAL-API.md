@@ -1,6 +1,6 @@
 # OP-01 · API operacional
 
-O prefixo é `/api/v1` e as respostas privadas usam `Cache-Control: no-store`. O workflow exige `PI4_DB_TARGET=local`, `PI4_OPERATIONAL_WORKFLOW_ENABLED=true`, PostgreSQL isolado em `pi4_core_test` ou `pi4_operational_test`, migrations 001–013 e permissões sobre as tabelas. A opção é ignorada na Neon. A API Django e os clientes dispensam o servidor Node legado.
+O prefixo é `/api/v1` e as respostas privadas usam `Cache-Control: no-store`. O workflow exige as migrations 001–013 e os grants de execução. No PostgreSQL local requer `PI4_OPERATIONAL_WORKFLOW_ENABLED=true` em `pi4_core_test` ou `pi4_operational_test`. Na Neon, o servidor exige a branch development, a role runtime validada e `PI4_NEON_READ_ONLY=false`. A cada verificação consulta a permissão efetiva de execução de `pi4.submit_order(uuid,uuid,text)`. A instalação na development reserva esta permissão até à ativação. Revogá-la desativa também as filas e comandos de execução. `PI4_OPERATIONAL_WORKFLOW_ENABLED=false` permite ainda desligar a funcionalidade num processo Django. A API Django e os clientes dispensam o servidor Node legado.
 
 ## Aceitação e acesso
 

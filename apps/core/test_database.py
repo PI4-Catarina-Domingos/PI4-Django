@@ -7,7 +7,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError
 from django.test import SimpleTestCase, override_settings
 
-from config.database import NEON_DEVELOPMENT_BRANCH, NEON_RUNTIME_ROLE, check_neon_connection, database_for_target
+from config.database import NEON_DEVELOPMENT_BRANCH, NEON_RUNTIME_ROLE, check_neon_connection, database_for_target, workflow_allowed
 from config.test_runner import IsolatedTestRunner
 
 
@@ -18,6 +18,17 @@ class DatabaseTargetTests(SimpleTestCase):
             "PI4_NEON_BRANCH_ID": NEON_DEVELOPMENT_BRANCH,
             "PI4_NEON_CA_FILE": "/ca/public.pem",
         }
+
+    def test_workflow_requires_development_and_write_access(self):
+        writable = {**self.env, "PI4_NEON_READ_ONLY": "false"}
+        self.assertTrue(workflow_allowed(writable, "neon"))
+        self.assertFalse(workflow_allowed(self.env, "neon"))
+        self.assertFalse(workflow_allowed({**writable, "PI4_NEON_BRANCH_ID": "other"}, "neon"))
+        self.assertFalse(workflow_allowed({**writable, "PI4_OPERATIONAL_WORKFLOW_ENABLED": "false"}, "neon"))
+        self.assertFalse(workflow_allowed(writable, "test"))
+        local = {"PI4_DB_NAME": "pi4_core_test", "PI4_OPERATIONAL_WORKFLOW_ENABLED": "true"}
+        self.assertTrue(workflow_allowed(local, "local"))
+        self.assertFalse(workflow_allowed({**local, "PI4_DB_NAME": "pi4_dev"}, "local"))
 
     def test_test_command_uses_isolated_sqlite_and_ignores_neon_credentials(self):
         self.assertEqual(settings.PI4_DB_TARGET, "test")

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .database import database_for_target
+from .database import database_for_target, workflow_allowed
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env", override=False)
@@ -54,11 +54,7 @@ ASGI_APPLICATION = "config.asgi.application"
 
 PI4_DB_TARGET = os.environ.get("PI4_DB_TARGET", "local")
 PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
-PI4_OPERATIONAL_WORKFLOW_ENABLED = (
-    PI4_DB_TARGET == "local"
-    and os.environ.get("PI4_DB_NAME") in {"pi4_operational_test", "pi4_core_test"}
-    and os.environ.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true"
-)
+PI4_OPERATIONAL_WORKFLOW_ENABLED = workflow_allowed(os.environ, PI4_DB_TARGET)
 PI4_PRIVATE_DOCUMENT_ROOT = Path(
     os.environ.get("PI4_PRIVATE_DOCUMENT_ROOT", str(BASE_DIR / ".private-documents"))
 )

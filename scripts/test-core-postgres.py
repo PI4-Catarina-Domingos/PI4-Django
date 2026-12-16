@@ -108,6 +108,26 @@ class DatabaseCases(unittest.TestCase):
         self.db.execute("INSERT INTO pi4.work_types(id,name) VALUES(%s,'Tipo')", (self.kind,))
         self.db.execute("INSERT INTO pi4.work_type_stages VALUES(gen_random_uuid(),%s,1,'Etapa')", (self.kind,))
 
+    @unittest.skipUnless(operational and "--sql-only" not in sys.argv, "Requires OP-01 and Django")
+    def test_database_workflow_switch(self):
+        from api.v1.production import _workflow_tables_ready
+
+        with connect(port, password, database=clean, autocommit=True) as owner:
+            # The development switch must refuse this disposable server.
+            with self.assertRaises(psycopg.errors.RaiseException):
+                owner.execute((repo / "scripts/op01-workflow.sql").read_text(encoding="utf-8"))
+            self.assertTrue(_workflow_tables_ready())
+            try:
+                owner.execute("REVOKE EXECUTE ON PROCEDURE pi4.submit_order(uuid,uuid,text) "
+                              "FROM pi4_runtime_development")
+                self.assertFalse(_workflow_tables_ready())
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                    self.db.execute("CALL pi4.submit_order(NULL,NULL,NULL)")
+            finally:
+                owner.execute("GRANT EXECUTE ON PROCEDURE pi4.submit_order(uuid,uuid,text) "
+                              "TO pi4_runtime_development")
+            self.assertTrue(_workflow_tables_ready())
+
     def test_denials_and_constraints(self):
         for statement in (
             "CREATE TABLE pi4.unauthorized(id int)", "SELECT * FROM pi4.schema_migrations",
