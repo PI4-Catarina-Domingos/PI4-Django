@@ -188,6 +188,14 @@ class ClinicsApiTests(TransactionTestCase):
         self.assertEqual(summary["totalOrders"], 0)
         self.assertEqual(summary["distinctDoctors"], 1)
 
+    def test_clinic_report_rejects_reversed_date_range(self):
+        response = self.client.get(
+            "/api/v1/clinics/reports?from=2026-02-01&to=2026-01-01"
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"]["code"], "validation_error")
+
     @patch("api.v1.clinics.directory.clinic")
     @patch("api.v1.clinics.directory.reports")
     @patch("api.v1.clinics.directory.clinics")

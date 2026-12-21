@@ -269,6 +269,12 @@ def build_clinic_reports(
 ) -> dict:
     from_dt = _parse_iso_bound(from_raw, end_of_day=False)
     to_dt = _parse_iso_bound(to_raw, end_of_day=True)
+    if from_dt is not None and to_dt is not None and from_dt > to_dt:
+        raise AdminOperationError(
+            "validation_error",
+            "O início do intervalo não pode ser posterior ao fim.",
+            status=422,
+        )
 
     clinics_qs = Clinic.objects.order_by("name", "id")
     if allowed_clinic_ids is not None:
