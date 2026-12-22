@@ -75,4 +75,3 @@ def receipt(request, actor, body, key):
         """, [pk, actor.id] * 3)
         row = cursor.fetchone()
     return ok({"workId": str(row[0]), "action": row[1]} if row else None)
-

@@ -171,6 +171,13 @@ class CoreCases(unittest.TestCase):
         sync({"clinicId": self.b}, 422)
         send(client, "get", f"mobile/receipts/{uuid4()}", expected=403, **headers)
 
+        collaborator, _ = self.account("COLLABORATOR")
+        bearer = {"HTTP_AUTHORIZATION": "Bearer " + create_session(collaborator, mobile=True)[1]}
+        # A fresh account has no eligibility. Schema 010 also lacks the workflow tables.
+        self.assertEqual(send(client, "post", "mobile/sync", {}, **bearer)["ids"], [])
+        send(client, "get", f"mobile/receipts/{uuid4()}",
+             expected=403 if settings.PI4_OPERATIONAL_WORKFLOW_ENABLED else 503, **bearer)
+
     def test_auth_clinic_compatibility_and_reports(self):
         user, clinic = self.account("CLINIC", self.a)
         admin_path = "auth/clinics/"

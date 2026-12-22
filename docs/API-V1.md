@@ -65,6 +65,14 @@ A app Clínica consulta também as fichas ativas e as respetivas encomendas quan
 
 O Colaborador usa `/works/capabilities` e [o contrato operacional](OPERATIONAL-API.md). Na Neon a resposta é 200 com available=false. A fila em `/works` é exclusiva do canal operacional. Execuções, eventos, notas, documentos e notificações continuam limitados ao ensaio local. Aí pode usar GET e POST em `/works/{id}/notes` e `/works/{id}/documents`, GET em `/works/{id}/documents/{documentId}` e `/notifications`, POST em `/notifications/{id}/read` e `/notifications/read-all`. O upload usa multipart e campo file. Notas usam content e opcionalmente stageId.
 
+## Sincronização Mobile
+
+`POST /mobile/sync` requer Bearer de CLINIC ou COLLABORATOR. O servidor determina a clínica ou a fila elegível. A projeção contém identificadores, estados e metadados operacionais, sem nomes clínicos nem documentos. Sem workflow disponível, a projeção do colaborador fica vazia.
+
+Enviar `offset` (inicialmente 0), `known` (mapa de IDs para versões da página) e `since` (cursor anterior, se existir). Se `unchanged` for verdadeiro, manter a projeção. Caso contrário, percorrer `next` em páginas de 80 com `snapshot` igual ao novo `cursor`. Usar `ids` e `versions` como lista completa da página, aplicar `changes` e descartar IDs ausentes ao terminar. Um 409 exige recomeçar. `serverAt` indica o instante da sincronização.
+
+Comandos, notas e documentos aceitam um UUID em `Idempotency-Key`. Após uma resposta perdida, o colaborador elegível consulta `GET /mobile/receipts/{key}` com o mesmo utilizador. A resposta inclui `workId` e `action` ou `data: null` se a operação não for encontrada. A ausência de comprovativo não autoriza repetir a escrita automaticamente. Nas execuções, `activeSeconds` desconta as pausas, incluindo a pausa em curso.
+
 ## Validação local
 
-Em PI4-Django, com os quatro repositórios na mesma pasta e PostgreSQL 18 disponível, executar `python scripts/test-core-postgres.py --web` para o migrador, grants, Django e cliente React. Repetir com `--db05` para a compatibilidade sem OP-01. Acrescentar `--clinic` e definir PI4_ANDROID_DEVICE para a app Clínica. O Colaborador usa `python scripts/test-operational-postgres.py --android`. Os testes criam clusters descartáveis e usam apenas contas sintéticas.
+Em PI4-Django, com os quatro repositórios na mesma pasta e PostgreSQL 18 disponível, executar `python scripts/test-core-postgres.py --web` para o migrador, grants, Django e cliente React. Usar `--db05` para a compatibilidade sem OP-01. Para Android, definir `PI4_ANDROID_DEVICE` e executar `python scripts/test-core-postgres.py --clinic --collaborator`. O percurso do colaborador requer OP-01. Os testes criam clusters descartáveis e usam apenas contas sintéticas.
