@@ -46,6 +46,7 @@ urlpatterns = [
     path("v1/mobile/receipts/<uuid:key>", receipt),
     path("v1/auth/clinics/<uuid:pk>", directory.clinic_identity),
     path("v1/auth/mobile/clinics/<uuid:pk>", directory.clinic_identity, {"mobile": True}),
+    path("v1/clinic/doctors", directory.clinic_doctors),
     path("v1/clinics", clinics_collection, name="api-clinics"),
     path("v1/clinics/reports", clinic_reports, name="api-clinic-reports"),
     path("v1/clinics/<uuid:clinic_id>", clinic_item, name="api-clinic-detail"),

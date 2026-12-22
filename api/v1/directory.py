@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from apps.accounts.models import ClinicMembership
 from apps.core.projections import AuditEntry, ClinicProfile, OrderSummary
-from apps.doctors.models import DoctorClinic
+from apps.doctors.models import Doctor, DoctorClinic
 from apps.orders.models import Work
 from .core_http import (
     Problem, allow, audit, by_active, endpoint, fields, found, identifier,
@@ -36,6 +36,22 @@ def clinic_identity(request, actor, body, pk, mobile=False):
     if actor.clinic:
         rows = rows.filter(pk=actor.clinic)
     return ok(found(rows.values("id", "name").first()))
+
+
+@endpoint("GET")
+def clinic_doctors(request, actor, body):
+    """Web directory. Never accept a client-selected clinic or expose contact details."""
+    allow(actor.clinic and "Authorization" not in request.headers)
+    rows = Doctor.objects.filter(
+        active=True, clinic_associations__clinic_id=actor.clinic, clinic_associations__active=True,
+    ).only("id", "name", "specialty", "active")
+    if term := search(request):
+        rows = rows.filter(Q(name__icontains=term) | Q(specialty__icontains=term))
+
+    def item(row):
+        return {"id": row.id, "name": row.name, "specialty": row.specialty, "active": row.active}
+
+    return listing(request, rows, item, {"name": "name"}, "name")
 
 
 def clean_clinic(body, create):
