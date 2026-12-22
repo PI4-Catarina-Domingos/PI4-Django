@@ -8,7 +8,7 @@ from django.views.decorators.http import require_safe
 def health(request):
     try:
         with connection.cursor() as cursor:
-            if settings.PI4_DB_TARGET == "neon":
+            if settings.PI4_DB_TARGET in {"neon", "staging"}:
                 # O guard da ligação já valida a base, branch, schema e role.
                 cursor.execute("SELECT 1")
                 cursor.fetchone()
@@ -24,8 +24,8 @@ def health(request):
             status=503,
         )
 
-    if settings.PI4_DB_TARGET == "neon":
-        environment = "neon-development"
+    if settings.PI4_DB_TARGET in {"neon", "staging"}:
+        environment = "neon-staging" if settings.PI4_DB_TARGET == "staging" else "neon-development"
     elif settings.PI4_DB_TARGET == "local":
         environment = "postgresql-local"
         if database_name != settings.DATABASES["default"]["NAME"] or schema_name != settings.DB_SCHEMA:

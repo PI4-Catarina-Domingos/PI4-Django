@@ -31,7 +31,7 @@ from .clinic_profile import (
     clinic_patients,
 )
 
-from . import directory, operations, orders
+from . import directory, operations, orders, site, site_media
 from .clinics import (
     clinic_item,
     clinic_orders,
@@ -42,6 +42,12 @@ from .clinics import (
 from .mobile_sync import synchronize, receipt
 
 urlpatterns = [
+    path("v1/admin/site", site.editor),
+    path("v1/admin/site/revisions/<int:version>", site.revision),
+    path("v1/admin/site/media", site_media.upload),
+    path("v1/admin/site/media/<uuid:pk>", site_media.preview),
+    path("v1/public/site", site.public_site),
+    path("v1/public/media/<uuid:pk>", site_media.public_media),
     path("v1/mobile/sync", synchronize),
     path("v1/mobile/receipts/<uuid:key>", receipt),
     path("v1/auth/clinics/<uuid:pk>", directory.clinic_identity),

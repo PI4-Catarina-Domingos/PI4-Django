@@ -18,3 +18,4 @@ __pycache__/
 htmlcov/
 .DS_Store
 Thumbs.db
+.site-media/

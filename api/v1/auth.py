@@ -2,6 +2,7 @@
 import json
 
 from django.http import JsonResponse
+from django.conf import settings
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_POST
 from rest_framework.exceptions import AuthenticationFailed
@@ -119,8 +120,7 @@ def login(request):
         raw_token,
         max_age=43200,
         httponly=True,
-        secure=not request.get_host().startswith("127.0.0.1")
-        and not request.get_host().startswith("localhost"),
+        secure=settings.SESSION_COOKIE_SECURE or request.get_host().split(":")[0] not in {"127.0.0.1", "localhost"},
         samesite="Lax",
         path="/",
     )

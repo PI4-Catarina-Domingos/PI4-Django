@@ -10,11 +10,22 @@ from psycopg.conninfo import conninfo_to_dict
 
 NEON_DEVELOPMENT_BRANCH = "br-icy-hall-bjuudymk"
 NEON_RUNTIME_ROLE = "pi4_runtime_development"
+STAGING_ROLE = "pi4_runtime_staging"
+
+
+def staging_identity(env):
+    branch = env.get("PI4_NEON_BRANCH_ID", "")
+    return (re.fullmatch(r"br-[a-z0-9-]{8,70}", branch) is not None
+            and branch != NEON_DEVELOPMENT_BRANCH
+            and env.get("PI4_APPROVED_STAGING_BRANCH") == branch)
 
 
 def workflow_allowed(env, target):
     if target == "local":
         return (env.get("PI4_DB_NAME") in {"pi4_operational_test", "pi4_core_test"}
+                and env.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true")
+    if target == "staging":
+        return (staging_identity(env) and env.get("PI4_NEON_READ_ONLY") == "false"
                 and env.get("PI4_OPERATIONAL_WORKFLOW_ENABLED") == "true")
     # Whether the database has activated the workflow is checked with the runtime connection.
     return (target == "neon"
@@ -50,13 +61,17 @@ def database_for_target(env, target, schema):
             "OPTIONS": options,
         }
 
-    if target != "neon":
-        raise ImproperlyConfigured("PI4_DB_TARGET deve ser local, neon ou test.")
+    if target not in {"neon", "staging"}:
+        raise ImproperlyConfigured("PI4_DB_TARGET deve ser local, neon, staging ou test.")
 
-    if schema != "pi4" or env.get("PI4_NEON_BRANCH_ID") != NEON_DEVELOPMENT_BRANCH:
+    staging = target == "staging"
+    if staging:
+        if schema != "pi4" or not staging_identity(env):
+            raise ImproperlyConfigured("Confirme o ID aprovado da branch isolada de staging.")
+    elif schema != "pi4" or env.get("PI4_NEON_BRANCH_ID") != NEON_DEVELOPMENT_BRANCH:
         raise ImproperlyConfigured("Neon exige schema pi4 e a branch development autorizada.")
 
-    dsn = env.get("NEON_RUNTIME_DATABASE_URL", "")
+    dsn = env.get("PI4_STAGING_DATABASE_URL" if staging else "NEON_RUNTIME_DATABASE_URL", "")
     if not dsn.startswith(("postgresql://", "postgres://")):
         raise ImproperlyConfigured(
             "Configure NEON_RUNTIME_DATABASE_URL com o URI direto da Neon."
@@ -74,13 +89,13 @@ def database_for_target(env, target, schema):
         or host.split(".", 1)[0].endswith("-pooler")
         or parts.get("dbname") != "neondb"
         or parts.get("port", "5432") != "5432"
-        or parts.get("user") != NEON_RUNTIME_ROLE
+        or parts.get("user") != (STAGING_ROLE if staging else NEON_RUNTIME_ROLE)
         or not parts.get("password")
         or parts.get("sslmode", "require") not in {"require", "verify-full"}
         or parts.get("channel_binding", "require") != "require"
     ):
         raise ImproperlyConfigured(
-            "Neon exige um URI direto e seguro para neondb com o role runtime development."
+            "Neon exige um URI direto e seguro para neondb com o role runtime do ambiente."
         )
 
     read_only = env.get("PI4_NEON_READ_ONLY", "true").lower()
@@ -127,6 +142,19 @@ def check_neon_connection(sender, connection, **kwargs):
             "current_user, has_schema_privilege(to_regnamespace('pi4'), 'USAGE')"
         )
         target = cursor.fetchone()
-    if target != ("neondb", settings.PI4_NEON_BRANCH_ID, NEON_RUNTIME_ROLE, True):
+        staging = settings.PI4_DB_TARGET == "staging"
+        if staging:
+            cursor.execute("""SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+                        OR rolbypassrls OR rolinherit OR has_schema_privilege('pi4','CREATE')
+                        OR has_schema_privilege('public','CREATE')
+                        OR has_database_privilege(current_database(),'CREATE')
+                        OR has_table_privilege('pi4.schema_migrations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                        OR has_table_privilege('pi4.access_events','SELECT,UPDATE,DELETE,TRUNCATE')
+                        OR has_table_privilege('pi4.site_revisions','UPDATE,DELETE,TRUNCATE'))
+                    AND has_column_privilege('pi4.access_events','resource','INSERT')
+                    FROM pg_roles WHERE rolname=current_user""")
+            least_privilege = cursor.fetchone() == (True,)
+    role = STAGING_ROLE if staging else NEON_RUNTIME_ROLE
+    if target != ("neondb", settings.PI4_NEON_BRANCH_ID, role, True) or (staging and not least_privilege):
         connection.close()
         raise OperationalError("A ligação Neon não corresponde à branch, schema e role esperados.")

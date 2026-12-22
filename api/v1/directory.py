@@ -196,7 +196,7 @@ def events(request, actor, body, pk=None):
     return listing(request, rows, audit_item, {"occurredAt": "occurred_at"}, "-occurredAt", filters)
 
 
-@endpoint("GET")
+@endpoint("GET", read_resource="order")
 def patients(request, actor, body, pk=None):
     """One historical reference per order. A name does not identify a person."""
     allow(actor.admin or actor.clinic)

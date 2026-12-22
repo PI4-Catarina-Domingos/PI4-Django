@@ -3,6 +3,7 @@ import hashlib
 import json
 from uuid import UUID, uuid5
 
+from apps.core.access import record_read
 from django.db import connection
 from django.utils import timezone
 
@@ -52,6 +53,7 @@ def synchronize(request, actor, body):
         return ok({**meta, "unchanged": True})
     if offset and (body.get("snapshot") != version or offset >= len(rows)):
         raise Problem(409, "STALE_SNAPSHOT", "Reinicie a sincronização.")
+    record_read(actor, "mobile_sync")
     page = rows[offset:offset + PAGE]
     # The complete manifest is authoritative, including removals and reassignment.
     versions = {row["id"]: _version(row) for row in page}

@@ -40,7 +40,7 @@ def record(row):
             "active": row.active, "revision": row.revision, "createdAt": row.created_at.isoformat()}
 
 
-@endpoint("GET", "POST")
+@endpoint("GET", "POST", read_resource="patient")
 def records(request, actor, body):
     allow(actor.admin or (actor.clinic and request.method == "GET"))
     configured(registry_ready())
@@ -61,7 +61,7 @@ def records(request, actor, body):
                    "name", ["active", "clinicId"])
 
 
-@endpoint("GET", "PATCH")
+@endpoint("GET", "PATCH", read_resource="patient")
 def record_detail(request, actor, body, pk):
     allow(actor.admin or (actor.clinic and request.method == "GET"))
     configured(registry_ready())

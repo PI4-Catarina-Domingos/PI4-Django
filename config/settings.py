@@ -3,11 +3,14 @@ import re
 from pathlib import Path
 
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 from .database import database_for_target, workflow_allowed
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env", override=False)
+if not (os.environ.get("RENDER") or os.environ.get("PI4_DB_TARGET") in {"test", "staging"}
+        or os.environ.get("PI4_DB_NAME") in {"pi4_core_test", "pi4_operational_test", "pi4_abd_test"}):
+    load_dotenv(BASE_DIR / ".env", override=False)
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-change-this-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
@@ -36,7 +39,9 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "config.guards.ApiGuards",
     "django.middleware.csrf.CsrfViewMiddleware",
 ]
 CSRF_TRUSTED_ORIGINS = [
@@ -58,8 +63,17 @@ PI4_OPERATIONAL_WORKFLOW_ENABLED = workflow_allowed(os.environ, PI4_DB_TARGET)
 PI4_PRIVATE_DOCUMENT_ROOT = Path(
     os.environ.get("PI4_PRIVATE_DOCUMENT_ROOT", str(BASE_DIR / ".private-documents"))
 )
+PI4_STORAGE = os.environ.get("PI4_STORAGE", "local")
+PI4_SITE_ROOT = Path(os.environ.get("PI4_SITE_ROOT", str(BASE_DIR / ".site-media")))
+PI4_R2_ENDPOINT = os.environ.get("PI4_R2_ENDPOINT", "")
+PI4_R2 = {
+    area: {key: os.environ.get(f"PI4_R2_{area.upper()}_{key.upper()}", "")
+           for key in ("bucket", "key", "secret")}
+    for area in ("private", "site")
+}
+PI4_ORPHAN_DAYS = int(os.environ.get("PI4_ORPHAN_DAYS", "0"))
 PI4_ADMIN_AUDIT_ENABLED = (
-    PI4_DB_TARGET == "neon" or os.environ.get("PI4_ADMIN_AUDIT_ENABLED") == "true"
+    PI4_DB_TARGET in {"neon", "staging"} or os.environ.get("PI4_ADMIN_AUDIT_ENABLED") == "true"
 )
 PI4_ABD_ADMIN_USERS_VIEW = (
     PI4_DB_TARGET == "local" and os.environ.get("PI4_ABD_ADMIN_USERS_VIEW") == "true"
@@ -79,3 +93,31 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [],
     "UNAUTHENTICATED_USER": None,
 }
+
+PI4_ACCESS_LOG_ENABLED = os.environ.get("PI4_ACCESS_LOG_ENABLED") == "true"
+
+PI4_LOGIN_LIMIT = 0 if PI4_DB_TARGET == "test" else 10
+if os.environ.get("RENDER") and PI4_DB_TARGET != "staging":
+    raise ImproperlyConfigured("Render reservado a staging.")
+if PI4_DB_TARGET == "staging":
+    if (DEBUG or len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 12
+            or not os.environ.get("DJANGO_ALLOWED_HOSTS")
+            or not ALLOWED_HOSTS or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", h) for h in ALLOWED_HOSTS)
+            or not CSRF_TRUSTED_ORIGINS or any(not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", origin)
+                                             for origin in CSRF_TRUSTED_ORIGINS)
+            or PI4_STORAGE != "r2"):
+        raise ImproperlyConfigured("Staging exige HTTPS, origens e hosts explícitos, R2 e segredo forte.")
+    PI4_ACCESS_LOG_ENABLED = True
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    SECURE_HSTS_SECONDS = 3600
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
+    CSRF_COOKIE_HTTPONLY = True
+    SECURE_REFERRER_POLICY = "same-origin"
+    # No Django request logs, tracebacks, query strings or unredacted SQL on the platform.
+    LOGGING = {
+        "version": 1, "disable_existing_loggers": False,
+        "handlers": {"discard": {"class": "logging.NullHandler"}},
+        "loggers": {name: {"handlers": ["discard"], "propagate": False}
+                    for name in ("django", "django.server", "django.request", "django.security", "botocore")},
+    }

@@ -16,6 +16,7 @@ from apps.accounts.authentication import PI4TokenAuthentication
 from apps.accounts.auth_service import is_mobile_token
 from apps.accounts.models import ClinicMembership
 from apps.collaborators.models import CollaboratorPermission
+from apps.core.access import record_read
 from apps.core.admin_audit import AdminAuditEvent
 from apps.core.db05 import installed
 from .auth import COOKIE_NAME
@@ -95,7 +96,7 @@ def failure(status, code, message):
     return JsonResponse({"error": {"code": code, "message": message}}, status=status)
 
 
-def endpoint(*methods):
+def endpoint(*methods, read_resource=None):
     def decorate(view):
         @wraps(view)
         def run(request, **kwargs):
@@ -120,7 +121,10 @@ def endpoint(*methods):
                         except ValueError:
                             raise Problem() from None
                         require(isinstance(body, dict))
-                    return view(request, actor, body, **kwargs)
+                    response = view(request, actor, body, **kwargs)
+                    if read_resource and request.method == "GET" and response.status_code == 200:
+                        record_read(actor, read_resource, kwargs.get("pk"))
+                    return response
             except Problem as exc:
                 return failure(exc.status, exc.code, exc.message)
             except AuthenticationFailed:
