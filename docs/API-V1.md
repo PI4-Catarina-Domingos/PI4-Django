@@ -63,7 +63,7 @@ Cada item opcional em works contém apenas workTypeId. A criação com trabalhos
 
 A app Clínica consulta também as fichas ativas e as respetivas encomendas quando o cadastro está disponível. Lê `/mobile/clinic/doctors`, `/patients` e `/orders`. O [contrato móvel anterior](CLINIC-PROFILE-API.md) mantém o agrupamento de nomes em `/mobile/clinic/patients` para compatibilidade. O odontograma continua sem persistência.
 
-O Colaborador usa `/works/capabilities` e [o contrato operacional](OPERATIONAL-API.md). Na Neon a resposta é 200 com available=false. A fila em `/works` é exclusiva do canal operacional. Execuções, eventos, notas, documentos e notificações continuam limitados ao ensaio local. Aí pode usar GET e POST em `/works/{id}/notes` e `/works/{id}/documents`, GET em `/works/{id}/documents/{documentId}` e `/notifications`, POST em `/notifications/{id}/read` e `/notifications/read-all`. O upload usa multipart e campo file. Notas usam content e opcionalmente stageId.
+O Colaborador usa `/works/capabilities` e [o contrato operacional](OPERATIONAL-API.md). A disponibilidade depende do workflow e da elegibilidade da conta. A fila em `/works` é exclusiva do canal operacional. Com autorização para o trabalho, o colaborador pode usar GET e POST em `/works/{id}/notes` e `/works/{id}/documents`, GET em `/works/{id}/documents/{documentId}` e `/notifications`, POST em `/notifications/{id}/read` e `/notifications/read-all`. O upload usa multipart e campo file. Notas usam content e opcionalmente stageId.
 
 ## Sincronização Mobile
 

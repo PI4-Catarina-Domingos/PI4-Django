@@ -49,7 +49,7 @@ O PostgreSQL local continua disponível selecionando `PI4_DB_TARGET=local` e pre
 
 ### Estado de provisionamento Neon
 
-Na branch development `br-icy-hall-bjuudymk` de `pi4_dev`, o schema `neondb.pi4` tem as migrations 001–010. O Django não aplica migrações ao arrancar. O workflow depende da configuração da role nessa base, gerida no repositório PI4-Database por `scripts/op01-workflow.sql`. A opção `PI4_OPERATIONAL_WORKFLOW_ENABLED=false` bloqueia localmente os comandos mesmo quando a opção da base está ativa. Consultar o [contrato da API](docs/API-V1.md) para as rotas e os ensaios isolados.
+Em 22/12/2026, a branch development `br-icy-hall-bjuudymk` de `pi4_dev` ficou com as migrations 001–013 em `neondb.pi4` e o workflow ativo. O Django não aplica migrações ao arrancar. A permissão de execução é gerida no repositório PI4-Database por `scripts/op01-workflow.sql`. A opção `PI4_OPERATIONAL_WORKFLOW_ENABLED=false` bloqueia os comandos nesse processo mesmo com a permissão concedida. Confirmar a disponibilidade em `GET /api/v1/operations/capabilities` com sessão administrativa. A elegibilidade de cada colaborador é independente. Consultar o [contrato da API](docs/API-V1.md) para as rotas e os ensaios isolados.
 
 O seed autorizado da Neon development pede a palavra-passe por entrada oculta e valida o projeto e a branch no servidor. A clínica sintética deve existir previamente. O seed recusa contas existentes incompatíveis.
 
