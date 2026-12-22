@@ -357,7 +357,13 @@ def _operational_work_response(request, work_id, *, stages_only=False, execution
                     f"""
                     SELECT e.id, e.work_stage_id, e.status, e.assigned_user_id,
                            e.revision, e.assigned_at, e.started_at, e.completed_at,
-                           p.reason, p.paused_at
+                           p.reason, p.paused_at,
+                           CASE WHEN e.started_at IS NOT NULL THEN
+                             greatest(0, floor(extract(epoch FROM
+                             (coalesce(e.completed_at, statement_timestamp()) - e.started_at -
+                              coalesce((SELECT sum(coalesce(t.resumed_at, statement_timestamp()) - t.paused_at)
+                                        FROM pi4.stage_pauses t WHERE t.execution_id=e.id), interval '0')))))::bigint
+                           END
                     FROM {_table_name('stage_executions')} e
                     JOIN {_table_name('work_stages')} s ON s.id = e.work_stage_id
                     LEFT JOIN {_table_name('stage_pauses')} p
@@ -377,6 +383,7 @@ def _operational_work_response(request, work_id, *, stages_only=False, execution
                         "assignedAt": row[5].isoformat() if row[5] else None,
                         "startedAt": row[6].isoformat() if row[6] else None,
                         "completedAt": row[7].isoformat() if row[7] else None,
+                        "activeSeconds": row[10],
                         "pauseReason": row[8],
                         "pausedAt": row[9].isoformat() if row[9] else None,
                     }
@@ -564,6 +571,28 @@ def work_events(request, work_id):
         return _error("DATABASE_UNAVAILABLE", status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
+def operation_id(request, actor):
+    """Reuse an immutable domain row as a receipt. Do not retain request payloads."""
+    key = request.headers.get("Idempotency-Key")
+    if not key:
+        return uuid.uuid4()
+    try:
+        return uuid.uuid5(uuid.UUID(str(actor.id)), str(uuid.UUID(key)))
+    except ValueError:
+        raise WorkflowError("INVALID_KEY", 422) from None
+
+
+def reserve_operation(cursor, request, pk):
+    if not request.headers.get("Idempotency-Key"):
+        return
+    cursor.execute("SELECT pg_advisory_xact_lock(%s)", [int.from_bytes(pk.bytes[:8], signed=True)])
+    cursor.execute("""SELECT 1 FROM pi4.production_events WHERE id=%s
+                      UNION ALL SELECT 1 FROM pi4.production_notes WHERE id=%s
+                      UNION ALL SELECT 1 FROM pi4.production_documents WHERE id=%s""", [pk] * 3)
+    if cursor.fetchone():
+        raise WorkflowError("OPERATION_RECORDED", 409)
+
+
 def _command_body(request):
     body = request.data
     if not isinstance(body, dict):
@@ -663,6 +692,8 @@ def execution_command(request, work_id):
                 ):
                     raise WorkflowError("INVALID_TRANSITION", status.HTTP_409_CONFLICT)
                 raise WorkflowError("NOT_FOUND", status.HTTP_404_NOT_FOUND)
+            event_id = operation_id(request, actor)
+            reserve_operation(cursor, request, event_id)
             if selected[4] != expected_revision:
                 raise WorkflowError("STALE_REVISION", status.HTTP_409_CONFLICT)
             _, stage_id, current_status, current_assignee, _, position = selected
@@ -748,7 +779,7 @@ def execution_command(request, work_id):
                 [work_id],
             )
             work_revision = cursor.fetchone()[0]
-            event_ids = [uuid.uuid4()]
+            event_ids = [event_id]
             cursor.execute(
                 f"""
                 INSERT INTO {_table_name('production_events')}

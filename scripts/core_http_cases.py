@@ -143,6 +143,34 @@ class CoreCases(unittest.TestCase):
         self.post("orders", {**ORDER, "works": [ref, {"workTypeId": invalid}]}, 409)
         self.assertEqual(before, send(self.client, "get", "dashboard"))
 
+    def test_mobile_sync_scope_delta_and_pagination(self):
+        from unittest.mock import patch
+        actor, _ = self.account("CLINIC", self.a)
+        headers = {"HTTP_AUTHORIZATION": "Bearer " + create_session(actor, mobile=True)[1]}
+        client = Client(enforce_csrf_checks=True)
+
+        def sync(payload, status=200):
+            return send(client, "post", "mobile/sync", payload, status, **headers)
+
+        send(self.client, "post", "mobile/sync", {}, 403)
+        self.post("orders", {**ORDER, "clinicId": self.b})
+        self.assertEqual(sync({})["ids"], [])
+        pk = self.post("orders", {**ORDER, "clinicId": self.a})["id"]
+        result = sync({})
+        self.assertEqual(result["ids"], [pk])
+        self.assertEqual(set(result["changes"][0]), {"id", "status", "createdAt", "workCount"})
+        self.assertTrue(sync({"since": result["cursor"]})["unchanged"])
+        with patch("api.v1.mobile_sync.PAGE", 1):
+            self.post("orders", {**ORDER, "clinicId": self.a})
+            first = sync({})
+            self.assertEqual(first["next"], 1)
+            sync({"offset": 1, "snapshot": result["cursor"]}, 409)
+            page = sync({"offset": 1, "snapshot": first["cursor"], "known": result["versions"]})
+            self.assertEqual(page["ids"], [pk])
+            self.assertEqual(page["changes"], [])
+        sync({"clinicId": self.b}, 422)
+        send(client, "get", f"mobile/receipts/{uuid4()}", expected=403, **headers)
+
     def test_auth_clinic_compatibility_and_reports(self):
         user, clinic = self.account("CLINIC", self.a)
         admin_path = "auth/clinics/"
@@ -274,7 +302,15 @@ class CoreCases(unittest.TestCase):
             path = base + "/execution-commands"
             cmd = {"action": "CLAIM", "executionId": execution["id"], "expectedRevision": 1}
             send(mobile, "post", path, {**cmd, "action": []}, 422, **auth)
-            send(mobile, "post", path, cmd, **auth)
+            key = str(uuid4())
+            send(mobile, "post", path, cmd, HTTP_IDEMPOTENCY_KEY=key, **auth)
+            send(mobile, "post", path, cmd, 409, HTTP_IDEMPOTENCY_KEY=key, **auth)
+            receipt = send(mobile, "get", "mobile/receipts/" + key, **auth)
+            self.assertEqual(receipt, {"action": "CLAIM", "workId": base.split("/")[1]})
+            other_auth = {"HTTP_AUTHORIZATION": "Bearer " + create_session(recipient, mobile=True)[1]}
+            self.assertIsNone(send(mobile, "get", "mobile/receipts/" + key, **other_auth))
+            rows = send(mobile, "post", "mobile/sync", {}, **auth)["changes"]
+            self.assertTrue(any(r["id"] == receipt["workId"] and r["mine"] for r in rows))
             send(mobile, "post", path, cmd, 409, **auth)
             people = send(mobile, "get", base, **auth)["recipients"]
             self.assertIn(str(recipient.id), {p["id"] for p in people})
@@ -292,6 +328,19 @@ class CoreCases(unittest.TestCase):
         send(admin, "post", base + "/notes", {"content": "Teste"}, 403)
         send(admin, "post", base + "/notes", {"content": "Interna"}, 201, HTTP_X_CSRFTOKEN=token)
         self.assertEqual(send(mobile, "get", base + "/notes", **auth)[0]["content"], "Interna")
+        key = str(uuid4())
+        for code in (201, 409):
+            send(mobile, "post", base + "/notes", {"content": "Nota única"}, code,
+                 HTTP_IDEMPOTENCY_KEY=key, **auth)
+        self.assertEqual(send(mobile, "get", "mobile/receipts/" + key, **auth)["action"], "NOTE")
+        self.assertIsInstance(send(mobile, "get", base + "/executions", **auth)[0]["activeSeconds"], int)
+        key = str(uuid4())
+        for code in (201, 409):
+            result = mobile.post(BASE + base + "/documents", {
+                "file": SimpleUploadedFile("unico.pdf", b"%PDF-1.4 test %%EOF"),
+            }, HTTP_IDEMPOTENCY_KEY=key, **auth)
+            self.assertEqual(result.status_code, code)
+        self.assertEqual(send(mobile, "get", "mobile/receipts/" + key, **auth)["action"], "DOCUMENT")
         upload = admin.post(BASE + base + "/documents", {
             "file": SimpleUploadedFile("teste.pdf", b"%PDF-1.4 test %%EOF"),
         }, HTTP_X_CSRFTOKEN=token)

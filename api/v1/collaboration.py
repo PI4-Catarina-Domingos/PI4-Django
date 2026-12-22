@@ -14,6 +14,7 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.response import Response
 
 from .production import (
+    operation_id, reserve_operation,
     WorkflowError,
     _collaborator,
     _cursor_offset,
@@ -238,10 +239,11 @@ def work_notes(request, work_id):
                 stage_id = uuid.UUID(str(stage_id))
             except (TypeError, ValueError, AttributeError):
                 return _upload_error()
-        note_id = uuid.uuid4()
+        note_id = operation_id(request, actor)
         with transaction.atomic(), connection.cursor() as cursor:
             _require_work_access(cursor, work_id, actor, lock=True)
             _validate_stage(cursor, work_id, stage_id)
+            reserve_operation(cursor, request, note_id)
             cursor.execute(
                 f"""
                 INSERT INTO {_table_name('production_notes')}
@@ -316,6 +318,7 @@ def work_documents(request, work_id):
             except (TypeError, ValueError, AttributeError):
                 return _upload_error()
 
+        receipt_id = operation_id(request, actor) if request.headers.get("Idempotency-Key") else None
         validated = _validate_document(upload, extension)
         (
             document_id,
@@ -331,6 +334,10 @@ def work_documents(request, work_id):
             with transaction.atomic(), connection.cursor() as cursor:
                 _require_work_access(cursor, work_id, actor, lock=True)
                 _validate_stage(cursor, work_id, stage_id)
+                if receipt_id is not None:
+                    # File storage keeps its own fresh random key, even for retries.
+                    document_id = receipt_id
+                    reserve_operation(cursor, request, document_id)
                 os.replace(temporary_path, final_path)
                 cursor.execute(
                     f"""

@@ -39,7 +39,11 @@ from .clinics import (
     clinics_collection,
 )
 
+from .mobile_sync import synchronize, receipt
+
 urlpatterns = [
+    path("v1/mobile/sync", synchronize),
+    path("v1/mobile/receipts/<uuid:key>", receipt),
     path("v1/auth/clinics/<uuid:pk>", directory.clinic_identity),
     path("v1/auth/mobile/clinics/<uuid:pk>", directory.clinic_identity, {"mobile": True}),
     path("v1/clinics", clinics_collection, name="api-clinics"),
