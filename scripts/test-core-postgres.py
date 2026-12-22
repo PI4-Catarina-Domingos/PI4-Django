@@ -195,6 +195,7 @@ def exercise_clients():
     fixture = CoreCases("test_clinics_reports_and_scope")
     fixture.setUp()
     user, _ = fixture.account("CLINIC", fixture.a)
+    other, _ = fixture.account("CLINIC", fixture.b)
     collaborator, _ = fixture.account("COLLABORATOR")
     for name, clinic in [("A", fixture.a), ("B", fixture.b)]:
         send(fixture.client, "post", "admin/doctors", {
@@ -230,11 +231,12 @@ def exercise_clients():
                     }), encoding="utf-8")
                     subprocess.run([shutil.which("flutter"), "test", f"integration_test/{test}_acceptance_test.dart",
                                     "--flavor", flavor, "-d", os.environ.get("PI4_ANDROID_DEVICE", "emulator-5554"),
-                                    f"--dart-define-from-file={config}"], check=True, timeout=600,
+                                    f"--dart-define-from-file={config}"], check=True, timeout=900,
+                                   env={**os.environ, "PI4_TEST_PACKAGE": "1"},
                                    cwd=repo.parent / "PI4-Mobile-Clinica/mobile_colaborador")
 
             if "--clinic" in sys.argv:
-                android("clinica", "clinic", user, PI4_TEST_REGISTRY=operational)
+                android("clinica", "clinic", user, PI4_TEST_REGISTRY=operational, PI4_TEST_OTHER=other.email)
             if "--collaborator" in sys.argv:
                 recipient, _ = fixture.account("COLLABORATOR")
                 for person in (collaborator, recipient):
