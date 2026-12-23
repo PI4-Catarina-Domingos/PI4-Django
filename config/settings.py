@@ -60,6 +60,7 @@ ASGI_APPLICATION = "config.asgi.application"
 PI4_DB_TARGET = os.environ.get("PI4_DB_TARGET", "local")
 PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
 PI4_OPERATIONAL_WORKFLOW_ENABLED = workflow_allowed(os.environ, PI4_DB_TARGET)
+PI4_ODONTOGRAM_WRITES_ENABLED = os.environ.get("PI4_ODONTOGRAM_WRITES_ENABLED", "false").lower() == "true"
 PI4_PRIVATE_DOCUMENT_ROOT = Path(
     os.environ.get("PI4_PRIVATE_DOCUMENT_ROOT", str(BASE_DIR / ".private-documents"))
 )

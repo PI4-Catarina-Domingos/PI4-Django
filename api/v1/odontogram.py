@@ -1,4 +1,5 @@
 """Patient and work FDI odontogram endpoints backed by migration 014."""
+from django.conf import settings
 from django.db import connection
 
 from .auth import COOKIE_NAME
@@ -23,9 +24,22 @@ def odontogram_ready():
         return cursor.fetchone()[0]
 
 
+def odontogram_writes_enabled():
+    return bool(getattr(settings, "PI4_ODONTOGRAM_WRITES_ENABLED", False))
+
+
 def _configured_odontogram():
     if not odontogram_ready():
         raise Problem(503, "NOT_CONFIGURED", "O odontograma ainda não está ativado na base de dados.")
+
+
+def _require_odontogram_writes_enabled():
+    if not odontogram_writes_enabled():
+        raise Problem(
+            403,
+            "ODONTOGRAM_WRITES_DISABLED",
+            "A gravação clínica do odontograma está desativada enquanto os requisitos e permissões não forem confirmados.",
+        )
 
 
 def _valid_fdi_codes():
@@ -145,6 +159,7 @@ def capabilities(request, actor, body):
         "patientRecords": registry_ready(),
         "patientDetails": patient_details_ready(),
         "odontogram": odontogram_ready(),
+        "odontogramWritesEnabled": odontogram_writes_enabled(),
     })
 
 
@@ -174,6 +189,8 @@ def tooth_definitions(request, actor, body):
 @endpoint("GET", "PUT", read_resource="patient")
 def patient_odontogram(request, actor, body, pk):
     allow(actor.admin or (actor.clinic and request.method == "GET"))
+    if request.method == "PUT":
+        _require_odontogram_writes_enabled()
     _configured_odontogram()
     with connection.cursor() as cursor:
         lock = " FOR UPDATE" if request.method == "PUT" else ""
@@ -216,6 +233,8 @@ def work_odontogram(request, actor, body, work_id):
             raise Problem(503, "NOT_CONFIGURED", "A fila de produção ainda não está configurada.")
     else:
         allow(actor.admin or actor.clinic)
+    if request.method == "PUT":
+        _require_odontogram_writes_enabled()
     _configured_odontogram()
     with connection.cursor() as cursor:
         lock = " FOR SHARE OF o" if request.method == "PUT" else ""

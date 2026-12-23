@@ -183,8 +183,9 @@ class OdontogramEndpointsAccessTests(TransactionTestCase):
             self.assertEqual(res.status_code, 200)
             self.assertEqual(
                 set(res.json()["data"]),
-                {"patientRecords", "patientDetails", "odontogram"},
+                {"patientRecords", "patientDetails", "odontogram", "odontogramWritesEnabled"},
             )
+            self.assertIs(res.json()["data"]["odontogramWritesEnabled"], False)
 
     @patch("api.v1.core_http.installed", return_value=True)
     def test_role_permissions_and_pre_014_503_guards(self, _mock_installed):
@@ -233,3 +234,27 @@ class OdontogramEndpointsAccessTests(TransactionTestCase):
             **self.clinic_auth,
         )
         self.assertEqual(res_work.status_code, 422)
+
+    @patch("api.v1.core_http.installed", return_value=True)
+    @patch("api.v1.odontogram.odontogram_ready", return_value=True)
+    def test_odontogram_writes_blocked_by_default_even_when_schema_ready(self, _mock_ready, _mock_installed):
+        patient_id = uuid.uuid4()
+        work_id = uuid.uuid4()
+
+        admin_patient_put = self.client_admin.put(
+            f"/api/v1/patient-records/{patient_id}/odontogram",
+            data='{"teeth": [{"fdiCode": 11, "status": "PLANNED"}]}',
+            content_type="application/json",
+        )
+        self.assertEqual(admin_patient_put.status_code, 403)
+        self.assertEqual(admin_patient_put.json()["error"]["code"], "ODONTOGRAM_WRITES_DISABLED")
+
+        admin_work_put = self.client_admin.put(
+            f"/api/v1/works/{work_id}/odontogram",
+            data='{"teeth": [11]}',
+            content_type="application/json",
+        )
+        self.assertEqual(admin_work_put.status_code, 403)
+        self.assertEqual(admin_work_put.json()["error"]["code"], "ODONTOGRAM_WRITES_DISABLED")
+
+        # Note: clinic_work_put requires pi4.clinics in PostgreSQL and is exercised in test-core-postgres.py.
