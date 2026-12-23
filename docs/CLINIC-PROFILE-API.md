@@ -24,7 +24,7 @@ Prefixo `/api/v1/mobile/clinic`.
 | `GET` | `/doctors/{doctorId}` | Detalhe de médico associado |
 | `GET` | `/patients?q=...` | Pacientes derivados de encomendas da clínica |
 | `GET` | `/patients/{patientId}` | Detalhe derivado de encomendas da clínica |
-| `GET` | `/odontogram` | `501 NOT_CONFIGURED` |
+| `GET` | `/odontogram` | `501 NOT_CONFIGURED` antes da migration `014`; após `014` aceita `?patientId=...`, `?workId=...` ou lista odontogramas da clínica |
 
 ## Pacientes
 
