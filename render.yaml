@@ -13,6 +13,8 @@ services:
         value: "false"
       - key: PI4_STORAGE
         value: r2
+      - key: PI4_ODONTOGRAM_WRITES_ENABLED
+        value: "false"
       - key: DJANGO_SECRET_KEY
         generateValue: true
       - key: DJANGO_ALLOWED_HOSTS
