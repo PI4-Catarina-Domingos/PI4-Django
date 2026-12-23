@@ -89,3 +89,56 @@ erDiagram
 orders.clinic_id é anulável. A relação CLINICS ||--o{ ORDERS representa que uma clínica pode ter zero/muitas encomendas e que cada encomenda pode não ter clínica. Os triggers diferidos obrigam cada encomenda existente a ter um ou mais works e cada work existente a ter uma ou mais etapas.
 
 Não existe tabela de médicos. ORDERS.doctor_name continua texto; não há relação desenhada com uma entidade DOCTORS. A relação de clínica com colaboradores é indireta, através de users → clinic_memberships → clinics.
+
+## Extensão 014 — Pacientes e Odontograma FDI
+
+A migration `014_patient_details_odontogram.sql` estende `pi4.patients` e adiciona as tabelas relacionais de odontograma:
+
+~~~mermaid
+erDiagram
+    CLINICS ||--o{ PATIENTS : owns
+    PATIENTS ||--o{ PATIENT_ODONTOGRAM : charts
+    TOOTH_DEFINITIONS ||--o{ PATIENT_ODONTOGRAM : identifies
+    WORKS ||--o{ WORK_TEETH : targets
+    TOOTH_DEFINITIONS ||--o{ WORK_TEETH : classifies
+    USERS ||--o{ PATIENT_ODONTOGRAM : updates
+
+    PATIENTS {
+        uuid id PK
+        uuid clinic_id FK
+        text name
+        text gender
+        integer age
+        date birth_date
+        text phone
+        text email
+        text nif
+        text notes
+        boolean active
+        integer revision
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    TOOTH_DEFINITIONS {
+        smallint fdi_code PK
+        text dentition
+        text arch
+        smallint quadrant
+        smallint position
+    }
+    PATIENT_ODONTOGRAM {
+        uuid patient_id PK, FK
+        smallint fdi_code PK, FK
+        text status
+        text notes
+        uuid updated_by_user_id FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    WORK_TEETH {
+        uuid work_id PK, FK
+        smallint fdi_code PK, FK
+        text notes
+        timestamptz created_at
+    }
+~~~

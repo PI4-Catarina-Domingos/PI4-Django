@@ -31,7 +31,7 @@ from .clinic_profile import (
     clinic_patients,
 )
 
-from . import directory, operations, orders
+from . import directory, odontogram, operations, orders, site, site_media
 from .clinics import (
     clinic_item,
     clinic_orders,
@@ -42,19 +42,29 @@ from .clinics import (
 from .mobile_sync import synchronize, receipt
 
 urlpatterns = [
+    path("v1/admin/site", site.editor),
+    path("v1/admin/site/revisions/<int:version>", site.revision),
+    path("v1/admin/site/media", site_media.upload),
+    path("v1/admin/site/media/<uuid:pk>", site_media.preview),
+    path("v1/public/site", site.public_site),
+    path("v1/public/media/<uuid:pk>", site_media.public_media),
     path("v1/mobile/sync", synchronize),
     path("v1/mobile/receipts/<uuid:key>", receipt),
     path("v1/auth/clinics/<uuid:pk>", directory.clinic_identity),
     path("v1/auth/mobile/clinics/<uuid:pk>", directory.clinic_identity, {"mobile": True}),
+    path("v1/clinic/doctors", directory.clinic_doctors),
     path("v1/clinics", clinics_collection, name="api-clinics"),
     path("v1/clinics/reports", clinic_reports, name="api-clinic-reports"),
     path("v1/clinics/<uuid:clinic_id>", clinic_item, name="api-clinic-detail"),
     path("v1/clinics/<uuid:clinic_id>/orders", clinic_orders, name="api-clinic-orders"),
     path("v1/operations/capabilities", operations.capabilities),
+    path("v1/odontogram/capabilities", odontogram.capabilities),
+    path("v1/tooth-definitions", odontogram.tooth_definitions),
     path("v1/admin/eligibilities", operations.eligibilities),
     path("v1/admin/eligibilities/<uuid:pk>", operations.eligibility),
     path("v1/patient-records", operations.records),
     path("v1/patient-records/<uuid:pk>", operations.record_detail),
+    path("v1/patient-records/<uuid:pk>/odontogram", odontogram.patient_odontogram),
     path("v1/patients", directory.patients),
     path("v1/patients/<uuid:pk>", directory.patients),
     path("v1/orders", orders.orders),
@@ -79,6 +89,7 @@ urlpatterns = [
     path("v1/works", production_works, name="api-production-works"),
     path("v1/works/<uuid:work_id>", work_snapshot, name="api-work-snapshot"),
     path("v1/works/<uuid:work_id>/stages", work_stage_snapshots, name="api-work-stage-snapshots"),
+    path("v1/works/<uuid:work_id>/odontogram", odontogram.work_odontogram, name="api-work-odontogram"),
     path("v1/works/<uuid:work_id>/executions", work_executions, name="api-work-executions"),
     path("v1/works/<uuid:work_id>/events", work_events, name="api-work-events"),
     path("v1/works/<uuid:work_id>/notes", work_notes, name="api-work-notes"),

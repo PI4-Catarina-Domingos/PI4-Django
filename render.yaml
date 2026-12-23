@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: catarinadomingoslab-api
+    runtime: python
+    autoDeployTrigger: off
+    buildCommand: python -m pip install -r requirements.txt && python -m pip check && python manage.py check --deploy --fail-level WARNING
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 --error-logfile - --log-level warning
+    healthCheckPath: /api/health
+    envVars:
+      - key: PI4_DB_TARGET
+        value: staging
+      - key: PI4_NEON_READ_ONLY
+        value: "false"
+      - key: PI4_STORAGE
+        value: r2
+      - key: PI4_ODONTOGRAM_WRITES_ENABLED
+        value: "false"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
+      - key: DJANGO_CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: PI4_STAGING_DATABASE_URL
+        sync: false
+      - key: PI4_NEON_BRANCH_ID
+        sync: false
+      - key: PI4_APPROVED_STAGING_BRANCH
+        sync: false
+      - key: PI4_R2_ENDPOINT
+        sync: false
+      - key: PI4_R2_PRIVATE_BUCKET
+        sync: false
+      - key: PI4_R2_PRIVATE_KEY
+        sync: false
+      - key: PI4_R2_PRIVATE_SECRET
+        sync: false
+      - key: PI4_R2_SITE_BUCKET
+        sync: false
+      - key: PI4_R2_SITE_KEY
+        sync: false
+      - key: PI4_R2_SITE_SECRET
+        sync: false

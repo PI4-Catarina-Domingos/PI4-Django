@@ -162,7 +162,7 @@ def create_order(actor, body):
     return ok(detail(OrderSummary.objects.get(id=pk), actor), 201)
 
 
-@endpoint("GET", "POST")
+@endpoint("GET", "POST", read_resource="order")
 def orders(request, actor, body):
     if request.method == "POST":
         return create_order(actor, body)
@@ -189,7 +189,7 @@ def locked(pk):
     return OrderSummary.objects.get(id=pk)
 
 
-@endpoint("GET", "PATCH")
+@endpoint("GET", "PATCH", read_resource="order")
 def order(request, actor, body, pk):
     allow(actor.admin or (actor.clinic and request.method == "GET"))
     if request.method == "PATCH":

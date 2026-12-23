@@ -66,6 +66,16 @@ class CoreCases(unittest.TestCase):
                 "specialty": "Teste",
                 "clinicIds": [self.a],
             })
+        path = "clinic/doctors"
+        _, clinic_b = self.account("CLINIC", self.b)
+        self.assertEqual(send(clinic_b, "get", path), [])
+        directory = send(other, "get", path + "?q=teste&limit=1&cursor=1")
+        self.assertEqual(len(directory), 1)
+        self.assertEqual(set(directory[0]), {"id", "name", "specialty", "active"})
+        self.assertEqual(directory[0]["name"], "Médico associado 1")
+        send(other, "get", path + "?clinicId=" + self.b, expected=422)
+        send(self.client, "get", path, expected=403)
+        send(other, "post", path, {}, 405)
         send(other, "patch", "clinics/" + self.a, {"active": False}, 403)
         report = send(other, "get", "clinics/reports?from=2020-01-01")
         self.assertEqual(len(report["summary"]), 1)
@@ -83,9 +93,13 @@ class CoreCases(unittest.TestCase):
         send(other, "get", legacy, expected=403, **bearer)
         send(other, "get", "orders", expected=403, **bearer)
         self.assertEqual(len(send(Client(), "get", "orders", **bearer)), 1)
+        send(Client(), "get", path, expected=403, **bearer)
+        send(self.client, "patch", "admin/doctors/" + directory[0]["id"], {"active": False})
+        self.assertEqual(len(send(other, "get", path)), 1)
         send(self.client, "patch", "clinics/" + self.a, {"active": False})
         send(other, "get", "orders", expected=403)
         send(other, "get", legacy, expected=403)
+        send(other, "get", path, expected=403)
         send(Client(), "get", "mobile/clinic/patients", expected=403, **bearer)
 
     def test_catalog_snapshots_pagination_and_order_commands(self):

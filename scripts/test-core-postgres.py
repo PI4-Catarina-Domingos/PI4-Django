@@ -19,6 +19,9 @@ repo = helpers["DATABASE_REPO"]
 connect = helpers["connect"]
 runtime = "pi4_runtime_development"
 operational = "--db05" not in sys.argv
+final = "--final" in sys.argv
+if final and not operational:
+    raise SystemExit("--final requires OP-01")
 clean, upgrade = "pi4_core_test", "pi4_upgrade_test"
 
 
@@ -77,6 +80,27 @@ def install():
         if name == upgrade and operational:
             verify_failed_upgrade()
         target = "013_operational_collaboration.sql" if operational else "010_abd_api.sql"
+        if final:
+            if name == upgrade:
+                migrate(name, target)
+                # Rollback check for 014 collision must leave schema at 13 intact.
+                with connect(port, password, database=name) as owner:
+                    owner.execute("CREATE TABLE pi4.patient_odontogram (collision boolean)")
+                migrate(name, "014_patient_details_odontogram.sql", expect_failure=True)
+                with connect(port, password, database=name) as owner:
+                    assert owner.execute("""SELECT count(*),to_regclass('pi4.tooth_definitions'),
+                        to_regclass('pi4.work_teeth') FROM pi4.schema_migrations""").fetchone() == (13, None, None)
+                    owner.execute("DROP TABLE pi4.patient_odontogram")
+                migrate(name, "014_patient_details_odontogram.sql")
+                # Rollback check for 015-016 collision must leave schema at 14 intact.
+                with connect(port, password, database=name) as owner:
+                    owner.execute("CREATE TABLE pi4.access_events (collision boolean)")
+                migrate(name, expect_failure=True)
+                with connect(port, password, database=name) as owner:
+                    assert owner.execute("""SELECT count(*),to_regclass('pi4.site_media'),
+                        to_regclass('pi4.site_revisions') FROM pi4.schema_migrations""").fetchone() == (14, None, None)
+                    owner.execute("DROP TABLE pi4.access_events")
+            target = "016_access_events.sql"
         migrate(name, target)
         migrate(name, target)
         with connect(port, password, database=name) as db:
@@ -86,12 +110,42 @@ def install():
             if operational:
                 db.execute((repo / "scripts/op01-runtime.sql").read_text(encoding="utf-8"))
                 assert not db.execute("SELECT EXISTS(SELECT FROM pi4.production_workflows)").fetchone()[0]
-            assert db.execute("SELECT count(*) FROM pi4.schema_migrations").fetchone() == (13 if operational else 10,)
+            if final:
+                db.execute((repo / "scripts/cms-test-runtime.sql").read_text(encoding="utf-8"))
+                assert db.execute((repo / "queries/inventory_pi4_schema.sql").read_text(encoding="utf-8")).fetchall()
+            assert db.execute("SELECT count(*) FROM pi4.schema_migrations").fetchone() == (
+                16 if final else 13 if operational else 10,)
             if name == upgrade:
                 assert db.execute("SELECT status,work_count FROM pi4.v_orders_summary").fetchone() == ("Novo", 1)
                 assert db.execute("SELECT name_snapshot FROM pi4.work_stages").fetchone() == ("Histórico",)
                 print([row[:2] for row in db.execute((repo / "queries/inventory_pi4_objects.sql")
                                                       .read_text(encoding="utf-8")) if not row[3]])
+
+
+def restore_check():
+    # Snapshot only the synthetic database. Never accept a caller-provided URI or filename.
+    restored = "pi4_restore_test"
+    with connect(port, password, database="postgres", autocommit=True) as db:
+        db.execute("CREATE DATABASE pi4_restore_test")
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "backup.dump"
+        options = ["-h", "127.0.0.1", "-p", port, "-U", "pi4test", "-w"]
+        os.environ["PGPASSWORD"] = password
+        try:
+            helpers["postgres"]("pg_dump", *options, "-Fc", "-f", file, clean)
+            helpers["postgres"]("pg_restore", *options, "-e", "-d", restored, file)
+        finally:
+            del os.environ["PGPASSWORD"]
+    with connect(port, password, database=clean) as original, connect(port, password, database=restored) as copy:
+        for query in ("SELECT name,sha256 FROM pi4.schema_migrations ORDER BY name",
+                      "SELECT version,content FROM pi4.site_revisions ORDER BY version",
+                      "SELECT count(*) FROM pi4.access_events",
+                      "SELECT count(*) FROM pi4.orders",
+                      "SELECT id,sha256 FROM pi4.site_media ORDER BY id"):
+            assert original.execute(query).fetchall() == copy.execute(query).fetchall()
+        assert copy.execute("SELECT count(*) FROM pi4.access_events").fetchone()[0] > 0
+        assert copy.execute("SELECT count(*) FROM pi4.site_revisions").fetchone()[0] > 0
+    print("PostgreSQL backup and restore checks passed")
 
 
 def restricted():
@@ -127,6 +181,51 @@ class DatabaseCases(unittest.TestCase):
                 owner.execute("GRANT EXECUTE ON PROCEDURE pi4.submit_order(uuid,uuid,text) "
                               "TO pi4_runtime_development")
             self.assertTrue(_workflow_tables_ready())
+
+    @unittest.skipUnless(final and "--sql-only" not in sys.argv, "Requires 014 schema and Django")
+    def test_odontogram_write_guard_and_clinic_isolation(self):
+        from core_http_cases import CoreCases, send
+
+        fixture = CoreCases("test_clinics_reports_and_scope")
+        fixture.setUp()
+        clinic_a_user, clinic_a_client = fixture.account("CLINIC", fixture.a)
+        clinic_b_user, clinic_b_client = fixture.account("CLINIC", fixture.b)
+        patient_a = fixture.post("patient-records", {"name": "Paciente A Odonto", "clinicId": fixture.a, "nif": "123456789"})
+        patient_b = fixture.post("patient-records", {"name": "Paciente B Odonto", "clinicId": fixture.b, "nif": "987654321"})
+        kind = fixture.post("work-types", {"name": "Coroa Odonto", "stages": ["Modelação"]})
+        order_a = fixture.post("orders", {"clinicId": fixture.a, "doctor": {"name": "Dr A"},
+                                          "patient": {"id": patient_a["id"]}, "works": [{"workTypeId": kind["id"]}]})
+        work_a_id = order_a["works"][0]["id"]
+
+        caps = send(fixture.client, "get", "odontogram/capabilities", expected=200)
+        self.assertTrue(caps["odontogram"])
+        self.assertFalse(caps["odontogramWritesEnabled"])
+
+        # Writes must be blocked by default even though migration 014 schema is active.
+        blocked_admin = send(fixture.client, "put", f"patient-records/{patient_a['id']}/odontogram",
+                             {"teeth": [{"fdiCode": 11, "status": "PLANNED"}]}, expected=403)
+        self.assertEqual(blocked_admin.json()["error"]["code"], "ODONTOGRAM_WRITES_DISABLED")
+        blocked_admin_work = send(fixture.client, "put", f"works/{work_a_id}/odontogram",
+                                  {"teeth": [11]}, expected=403)
+        self.assertEqual(blocked_admin_work.json()["error"]["code"], "ODONTOGRAM_WRITES_DISABLED")
+        blocked_clinic_work = send(clinic_a_client, "put", f"works/{work_a_id}/odontogram",
+                                   {"teeth": [11]}, expected=403)
+        self.assertEqual(blocked_clinic_work.json()["error"]["code"], "ODONTOGRAM_WRITES_DISABLED")
+
+        # Cross-clinic isolation on patient details, odontogram and work odontogram.
+        send(clinic_a_client, "get", f"patient-records/{patient_a['id']}", expected=200)
+        send(clinic_a_client, "get", f"patient-records/{patient_b['id']}", expected=404)
+        send(clinic_a_client, "get", f"patient-records/{patient_a['id']}/odontogram", expected=200)
+        send(clinic_a_client, "get", f"patient-records/{patient_b['id']}/odontogram", expected=404)
+        send(clinic_a_client, "get", f"works/{work_a_id}/odontogram", expected=200)
+        send(clinic_b_client, "get", f"works/{work_a_id}/odontogram", expected=404)
+        send(clinic_b_client, "get", f"patient-records/{patient_a['id']}/odontogram", expected=404)
+
+        # Ensure zero odontogram rows were written while guard is disabled.
+        with connect(port, password, database=clean) as owner:
+            self.assertEqual(owner.execute("SELECT count(*) FROM pi4.tooth_definitions").fetchone(), (52,))
+            self.assertEqual(owner.execute("SELECT count(*) FROM pi4.patient_odontogram").fetchone(), (0,))
+            self.assertEqual(owner.execute("SELECT count(*) FROM pi4.work_teeth").fetchone(), (0,))
 
     def test_denials_and_constraints(self):
         for statement in (
@@ -214,8 +313,15 @@ def exercise_clients():
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            commands = []
+            if "--chromium" in sys.argv:
+                if not final:
+                    raise RuntimeError("Chromium requires --final")
+                commands.append(["node", "test/chromium.mjs"])
             if "--web" in sys.argv:
-                subprocess.run(["node", "--experimental-transform-types", "test/core-contract.mjs"],
+                commands.append(["node", "--experimental-transform-types", "test/core-contract.mjs"])
+            for command in commands:
+                subprocess.run(command,
                                cwd=repo.parent / "PI4-Web", check=True, timeout=90, env={
                                    **os.environ, "PI4_TEST_EMAIL": fixture.admin.email,
                                    "PI4_TEST_CLINIC": user.email,
@@ -270,17 +376,24 @@ if __name__ == "__main__":
                               PI4_DB_HOST="127.0.0.1", PI4_DB_PORT=str(port), PI4_DB_USER=runtime,
                               PI4_DB_PASSWORD=web_password, PI4_ADMIN_AUDIT_ENABLED="true",
                               PI4_OPERATIONAL_WORKFLOW_ENABLED="true" if operational else "false",
-                              PI4_PRIVATE_DOCUMENT_ROOT=documents)
+                              PI4_PRIVATE_DOCUMENT_ROOT=str(Path(documents) / "private"),
+                              PI4_SITE_ROOT=str(Path(documents) / "site"), PI4_STORAGE="local",
+                              PI4_ACCESS_LOG_ENABLED="true" if final else "false")
             import django
             django.setup()
             from core_http_cases import CoreCases
             suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(CoreCases))
+            if final:
+                from site_http_cases import SiteCases
+                suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(SiteCases))
         ok = unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
         if "--sql-only" not in sys.argv:
             from django.db import connections
             try:
-                if ok and {"--web", "--clinic", "--collaborator"}.intersection(sys.argv):
+                if ok and {"--web", "--chromium", "--clinic", "--collaborator"}.intersection(sys.argv):
                     exercise_clients()
+                if ok and final:
+                    restore_check()
             finally:
                 connections.close_all()
         sys.exit(0 if ok else 1)

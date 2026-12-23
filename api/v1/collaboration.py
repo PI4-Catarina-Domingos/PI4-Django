@@ -1,10 +1,10 @@
 import hashlib
-import os
 import struct
 import uuid
 from pathlib import Path
 
-from django.conf import settings
+from apps.core.access import record_read
+from apps.core.storage import ObjectStore
 from django.db import DatabaseError, connection, transaction
 from django.http import FileResponse
 from django.views.decorators.cache import never_cache
@@ -129,70 +129,48 @@ def _validate_document(upload, extension):
     digest = hashlib.sha256()
     prefix = bytearray()
     tail = bytearray()
-    root = Path(settings.PI4_PRIVATE_DOCUMENT_ROOT)
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    document_id = uuid.uuid4()
-    storage_key = document_id.hex
-    temporary_path = root / f".{storage_key}.upload"
-    final_path = root / storage_key
-
-    validated = False
-    try:
-        with temporary_path.open("xb") as target:
-            for chunk in upload.chunks():
-                size += len(chunk)
-                if size > MAX_DOCUMENT_BYTES:
-                    raise WorkflowError(
-                        "DOCUMENT_TOO_LARGE", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
-                    )
-                digest.update(chunk)
-                if len(prefix) < 512:
-                    prefix.extend(chunk[: 512 - len(prefix)])
-                tail.extend(chunk)
-                if len(tail) > 512:
-                    del tail[:-512]
-                target.write(chunk)
-        if size == 0:
-            raise WorkflowError("VALIDATION_ERROR", status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-        valid = False
-        if extension == ".pdf":
-            valid = bytes(prefix).startswith(b"%PDF-") and bytes(tail).rstrip().endswith(
-                b"%%EOF"
-            )
-        elif extension in {".jpg", ".jpeg"}:
-            valid = bytes(prefix).startswith(b"\xff\xd8\xff") and bytes(tail).endswith(
-                b"\xff\xd9"
-            )
-        elif extension == ".png":
-            valid = bytes(prefix).startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in tail
-        elif extension == ".stl":
-            header = bytes(prefix)
-            if len(header) >= 84:
-                triangles = struct.unpack_from("<I", header, 80)[0]
-                valid = triangles > 0 and size == 84 + 50 * triangles
-            if not valid:
-                valid = (
-                    bytes(prefix).lstrip().lower().startswith(b"solid")
-                    and b"endsolid" in bytes(tail).lower()
-                )
-        if not valid:
+    if upload.size > MAX_DOCUMENT_BYTES:
+        raise WorkflowError("DOCUMENT_TOO_LARGE", 413)
+    for chunk in upload.chunks():
+        size += len(chunk)
+        if size > MAX_DOCUMENT_BYTES:
             raise WorkflowError(
-                "DOCUMENT_CONTENT_MISMATCH", status.HTTP_422_UNPROCESSABLE_ENTITY
+                "DOCUMENT_TOO_LARGE", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
             )
-        validated = True
-        return (
-            document_id,
-            uuid.UUID(storage_key),
-            size,
-            digest.hexdigest(),
-            media_type,
-            temporary_path,
-            final_path,
+        digest.update(chunk)
+        if len(prefix) < 512:
+            prefix.extend(chunk[: 512 - len(prefix)])
+        tail.extend(chunk)
+        if len(tail) > 512:
+            del tail[:-512]
+    if size == 0:
+        raise WorkflowError("VALIDATION_ERROR", status.HTTP_422_UNPROCESSABLE_ENTITY)
+    valid = False
+    if extension == ".pdf":
+        valid = bytes(prefix).startswith(b"%PDF-") and bytes(tail).rstrip().endswith(
+            b"%%EOF"
         )
-    finally:
-        if not validated:
-            temporary_path.unlink(missing_ok=True)
+    elif extension in {".jpg", ".jpeg"}:
+        valid = bytes(prefix).startswith(b"\xff\xd8\xff") and bytes(tail).endswith(
+            b"\xff\xd9"
+        )
+    elif extension == ".png":
+        valid = bytes(prefix).startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in tail
+    elif extension == ".stl":
+        header = bytes(prefix)
+        if len(header) >= 84:
+            triangles = struct.unpack_from("<I", header, 80)[0]
+            valid = triangles > 0 and size == 84 + 50 * triangles
+        if not valid:
+            valid = (
+                bytes(prefix).lstrip().lower().startswith(b"solid")
+                and b"endsolid" in bytes(tail).lower()
+            )
+    if not valid:
+        raise WorkflowError(
+            "DOCUMENT_CONTENT_MISMATCH", status.HTTP_422_UNPROCESSABLE_ENTITY
+        )
+    return uuid.uuid4(), size, digest.hexdigest(), media_type
 
 
 @never_cache
@@ -222,6 +200,7 @@ def work_notes(request, work_id):
                     [work_id, limit + 1, offset],
                 )
                 rows = [_note(row) for row in cursor.fetchall()]
+            record_read(actor, "notes", work_id)
             return Response(_page(limit, offset, rows))
 
         body = request.data
@@ -319,16 +298,10 @@ def work_documents(request, work_id):
                 return _upload_error()
 
         receipt_id = operation_id(request, actor) if request.headers.get("Idempotency-Key") else None
-        validated = _validate_document(upload, extension)
-        (
-            document_id,
-            storage_key,
-            size,
-            sha256,
-            media_type,
-            temporary_path,
-            final_path,
-        ) = validated
+        storage_key, size, sha256, media_type = _validate_document(upload, extension)
+        document_id = storage_key
+        store = ObjectStore("private")
+        uploaded = False
         persisted = False
         try:
             with transaction.atomic(), connection.cursor() as cursor:
@@ -338,7 +311,8 @@ def work_documents(request, work_id):
                     # File storage keeps its own fresh random key, even for retries.
                     document_id = receipt_id
                     reserve_operation(cursor, request, document_id)
-                os.replace(temporary_path, final_path)
+                store.put(storage_key, upload, size, sha256, media_type)
+                uploaded = True
                 cursor.execute(
                     f"""
                     INSERT INTO {_table_name('production_documents')}
@@ -360,9 +334,8 @@ def work_documents(request, work_id):
                 author_name = cursor.fetchone()[0]
             persisted = True
         finally:
-            if not persisted:
-                temporary_path.unlink(missing_ok=True)
-                final_path.unlink(missing_ok=True)
+            if uploaded and not persisted:
+                store.discard(storage_key)
         return Response(
             {
                 "data": _document(
@@ -405,17 +378,10 @@ def download_work_document(request, work_id, document_id):
         if row is None:
             return _error("NOT_FOUND", status.HTTP_404_NOT_FOUND)
 
-        root = Path(settings.PI4_PRIVATE_DOCUMENT_ROOT).resolve()
-        path = (root / row[2].hex).resolve(strict=True)
-        if root not in path.parents or not path.is_file():
-            return _error("PRIVATE_STORAGE_UNAVAILABLE", status.HTTP_503_SERVICE_UNAVAILABLE)
-        stream = path.open("rb")
+        stream = ObjectStore("private").verified(row[2], row[3], row[4])
         try:
-            if os.fstat(stream.fileno()).st_size != row[3] or hashlib.file_digest(stream, "sha256").hexdigest() != row[4]:
-                stream.close()
-                return _error("PRIVATE_STORAGE_UNAVAILABLE", 503)
-            stream.seek(0)
-        except OSError:
+            record_read(actor, "document", document_id)
+        except DatabaseError:
             stream.close()
             raise
         response = FileResponse(

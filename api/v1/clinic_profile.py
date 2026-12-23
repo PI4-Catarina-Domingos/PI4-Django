@@ -292,12 +292,71 @@ def clinic_odontogram(request):
     clinic, denied = _authenticated_clinic(request)
     if denied:
         return denied
-    return JsonResponse(
-        {
-            "error": {
-                "code": "NOT_CONFIGURED",
-                "message": "O odontograma ainda não está disponível no schema de dados.",
-            }
-        },
-        status=501,
+    from .odontogram import (
+        _patient_odontogram_payload,
+        _work_odontogram_payload,
+        odontogram_ready,
     )
+
+    if not odontogram_ready():
+        return JsonResponse(
+            {
+                "error": {
+                    "code": "NOT_CONFIGURED",
+                    "message": "O odontograma ainda não está disponível no schema de dados.",
+                }
+            },
+            status=501,
+        )
+
+    patient_id = request.query_params.get("patientId")
+    work_id = request.query_params.get("workId")
+    if patient_id:
+        try:
+            parsed_patient = str(uuid.UUID(str(patient_id)))
+        except (ValueError, TypeError, AttributeError):
+            return JsonResponse({"error": {"code": "VALIDATION_ERROR"}}, status=422)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM pi4.patients WHERE id = %s AND clinic_id = %s",
+                [parsed_patient, clinic.id],
+            )
+            if not cursor.fetchone():
+                return JsonResponse({"error": {"code": "NOT_FOUND"}}, status=404)
+        return JsonResponse({"data": _patient_odontogram_payload(parsed_patient, clinic_scope=clinic.id)})
+
+    if work_id:
+        try:
+            parsed_work = str(uuid.UUID(str(work_id)))
+        except (ValueError, TypeError, AttributeError):
+            return JsonResponse({"error": {"code": "VALIDATION_ERROR"}}, status=422)
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT 1
+                FROM pi4.works w
+                JOIN pi4.orders o ON o.id = w.order_id
+                WHERE w.id = %s AND o.clinic_id = %s
+            """, [parsed_work, clinic.id])
+            if not cursor.fetchone():
+                return JsonResponse({"error": {"code": "NOT_FOUND"}}, status=404)
+        return JsonResponse({"data": _work_odontogram_payload(parsed_work)})
+
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT p.id, p.name, po.fdi_code, po.status, po.notes
+            FROM pi4.patient_odontogram po
+            JOIN pi4.patients p ON p.id = po.patient_id
+            WHERE p.clinic_id = %s AND p.active = true
+            ORDER BY p.name, po.fdi_code
+        """, [clinic.id])
+        rows = [
+            {
+                "patientId": str(row[0]),
+                "patientName": row[1],
+                "fdiCode": row[2],
+                "status": row[3],
+                "notes": row[4],
+            }
+            for row in cursor.fetchall()
+        ]
+    return JsonResponse({"data": {"clinicId": str(clinic.id), "entries": rows}})

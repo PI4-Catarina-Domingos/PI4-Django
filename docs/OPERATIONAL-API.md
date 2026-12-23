@@ -80,3 +80,29 @@ A resposta bem-sucedida devolve as revisões, execução atualizada, sucessora q
 Em PI4-Django, `python scripts/test-core-postgres.py --web` usa a role restrita. `python scripts/test-operational-postgres.py` acrescenta concorrência e injeção de falhas com privilégios de criação de triggers apenas no cluster descartável. `python scripts/test-operational-postgres.py --android` usa o mesmo servidor de ensaio restrito do cliente Web. Definir `PI4_ANDROID_DEVICE` com o emulador a utilizar.
 
 A política de elegibilidade, aceitação, sucessão e encaminhamento descrita é a ensaiada localmente. A ativação partilhada exige aprovação. Cancelamentos, reaberturas, reatribuição administrativa forçada, retenção e armazenamento externo não são operações deste contrato.
+
+## Fichas de pacientes e odontograma (014)
+
+Após a migration `014_patient_details_odontogram.sql`, o módulo de pacientes e odontograma expõe os seguintes contratos:
+
+### Capacidades e catálogo FDI
+
+| Rota | Autorização | Resposta `200` |
+|---|---|---|
+| `GET /odontogram/capabilities` | `ADMIN`, `CLINIC` ou `COLLABORATOR` | `{ patientRecords, patientDetails, odontogram }` |
+| `GET /tooth-definitions` | `ADMIN`, `CLINIC` ou `COLLABORATOR` | Lista ordenada dos 52 códigos FDI (`11–48`, `51–85`) |
+
+### Fichas completas de pacientes
+
+- `GET /patient-records` aceita `q` (pesquisa por nome, NIF, email ou telefone), `gender` (`Feminino`, `Masculino`, `Outro`), `active`, `clinicId`, `sort` (`name`, `createdAt`, `updatedAt`, com `-` para descendente), `limit` e `cursor`.
+- `POST /patient-records` (`ADMIN`) e `PATCH /patient-records/{id}` (`ADMIN`, exige `expectedRevision`) suportam os campos opcionais `gender`, `age` (`0..130`), `birthDate` (`YYYY-MM-DD`, `<= hoje`), `phone` (`<= 30`), `email`, `nif` (9 dígitos únicos por clínica) e `notes` (`<= 4000`).
+- `CLINIC` tem apenas acesso de leitura (`GET`) às fichas da sua própria clínica.
+
+### Odontograma clínico e de trabalhos
+
+| Rota | Autorização | Comportamento |
+|---|---|---|
+| `GET /patient-records/{id}/odontogram` | `ADMIN` ou `CLINIC` (da própria clínica) | Devolve `teeth` (`status`: `INTERVENED`, `PLANNED`, `MISSING`, `COMPLETED`, `notes`) e referências `workTeeth` |
+| `PUT /patient-records/{id}/odontogram` | Apenas `ADMIN` | Substitui o conjunto de dentes do paciente sob `FOR UPDATE` e audita `PATIENT_ODONTOGRAM` |
+| `GET /works/{workId}/odontogram` | `ADMIN`, `CLINIC` (própria clínica) ou `COLLABORATOR` (Bearer elegível com acesso) | Dentes e notas clínicas associados ao trabalho |
+| `PUT /works/{workId}/odontogram` | `ADMIN` ou `CLINIC` | Atualiza `work_teeth` sob `FOR SHARE OF o`; `CLINIC` recebe `409 CONFLICT` se a encomenda já foi aceite (`status` fora de `Novo` / `Por aceitar`) |
