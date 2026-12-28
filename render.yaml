@@ -2,6 +2,7 @@ services:
   - type: web
     name: catarinadomingoslab-api
     runtime: python
+    branch: main
     autoDeployTrigger: off
     buildCommand: python -m pip install -r requirements.txt && python -m pip check && python manage.py check --deploy --fail-level WARNING
     startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 --error-logfile - --log-level warning
@@ -9,11 +10,17 @@ services:
     envVars:
       - key: PI4_DB_TARGET
         value: staging
+      - key: PI4_DB_SCHEMA
+        value: pi4
       - key: PI4_NEON_READ_ONLY
+        value: "false"
+      - key: PI4_OPERATIONAL_WORKFLOW_ENABLED
         value: "false"
       - key: PI4_STORAGE
         value: r2
       - key: PI4_ODONTOGRAM_WRITES_ENABLED
+        value: "false"
+      - key: DJANGO_DEBUG
         value: "false"
       - key: DJANGO_SECRET_KEY
         generateValue: true

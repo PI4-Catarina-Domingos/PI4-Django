@@ -58,6 +58,8 @@ WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
 PI4_DB_TARGET = os.environ.get("PI4_DB_TARGET", "local")
+if os.environ.get("RENDER") and PI4_DB_TARGET != "staging":
+    raise ImproperlyConfigured("Render reservado a staging. Defina PI4_DB_TARGET=staging.")
 PI4_NEON_BRANCH_ID = os.environ.get("PI4_NEON_BRANCH_ID", "")
 PI4_OPERATIONAL_WORKFLOW_ENABLED = workflow_allowed(os.environ, PI4_DB_TARGET)
 PI4_ODONTOGRAM_WRITES_ENABLED = os.environ.get("PI4_ODONTOGRAM_WRITES_ENABLED", "false").lower() == "true"
@@ -98,20 +100,28 @@ REST_FRAMEWORK = {
 PI4_ACCESS_LOG_ENABLED = os.environ.get("PI4_ACCESS_LOG_ENABLED") == "true"
 
 PI4_LOGIN_LIMIT = 0 if PI4_DB_TARGET == "test" else 10
-if os.environ.get("RENDER") and PI4_DB_TARGET != "staging":
-    raise ImproperlyConfigured("Render reservado a staging.")
 if PI4_DB_TARGET == "staging":
-    if (DEBUG or len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 12
-            or not os.environ.get("DJANGO_ALLOWED_HOSTS")
-            or not ALLOWED_HOSTS or any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", h) for h in ALLOWED_HOSTS)
-            or not CSRF_TRUSTED_ORIGINS or any(not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", origin)
-                                             for origin in CSRF_TRUSTED_ORIGINS)
-            or PI4_STORAGE != "r2"):
-        raise ImproperlyConfigured("Staging exige HTTPS, origens e hosts explícitos, R2 e segredo forte.")
+    if DEBUG or PI4_ODONTOGRAM_WRITES_ENABLED:
+        raise ImproperlyConfigured("Staging exige DJANGO_DEBUG=false e PI4_ODONTOGRAM_WRITES_ENABLED=false.")
+    if len(SECRET_KEY) < 50 or len(set(SECRET_KEY)) < 12 or SECRET_KEY.startswith("django-insecure-"):
+        raise ImproperlyConfigured("Defina DJANGO_SECRET_KEY com um segredo forte e exclusivo de staging.")
+    if not os.environ.get("DJANGO_ALLOWED_HOSTS") or not ALLOWED_HOSTS or any(
+        not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", h) for h in ALLOWED_HOSTS
+    ):
+        raise ImproperlyConfigured("DJANGO_ALLOWED_HOSTS exige nomes de domínio explícitos, sem esquema.")
+    if not CSRF_TRUSTED_ORIGINS or any(
+        not re.fullmatch(r"https://[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", origin) for origin in CSRF_TRUSTED_ORIGINS
+    ):
+        raise ImproperlyConfigured("DJANGO_CSRF_TRUSTED_ORIGINS exige origens HTTPS explícitas, sem caminho.")
+    if PI4_STORAGE != "r2":
+        raise ImproperlyConfigured("Staging exige PI4_STORAGE=r2.")
     PI4_ACCESS_LOG_ENABLED = True
+    # Render terminates TLS. Only the trusted proxy may supply this header.
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = True
     SECURE_HSTS_SECONDS = 3600
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
     SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
     CSRF_COOKIE_HTTPONLY = True
     SECURE_REFERRER_POLICY = "same-origin"

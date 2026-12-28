@@ -1,6 +1,9 @@
 .env
 .env.*
 !.env.example
+staging.env
+staging.env.*
+!staging.env.example
 .venv/
 venv/
 .private-documents/
