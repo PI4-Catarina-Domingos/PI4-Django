@@ -56,10 +56,12 @@ class StorageTests(SimpleTestCase):
         self.assertEqual(client.put_object.call_args.kwargs["Key"], pk.hex)
         self.assertEqual(client.put_object.call_args.kwargs["Bucket"], "pi4-private")
         self.assertEqual(client.put_object.call_args.kwargs["IfNoneMatch"], "*")
-        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data)}
+        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data),
+                                          "Metadata": {"sha256": digest}}
         with store.verified(pk, len(data), digest) as stream:
             self.assertEqual(stream.read(), data)
-        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data[::-1])}
+        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data[::-1]),
+                                          "Metadata": {"sha256": digest}}
         with self.assertRaises(OSError):
             store.verified(pk, len(data), digest)
         site = ObjectStore("site")

@@ -111,8 +111,11 @@ class ObjectStore:
                 obj = self.client.get_object(Bucket=self.bucket, Key=key)
                 sha = hashlib.sha256()
                 with closing(obj["Body"]) as source:
-                    if obj["ContentLength"] != size:
+                    if obj.get("ContentLength") != size:
                         raise OSError("Invalid size")
+                    # Check the upload metadata against SQL, then hash the actual bytes.
+                    if obj.get("Metadata", {}).get("sha256") != digest:
+                        raise OSError("Invalid checksum metadata")
                     while chunk := source.read(1024 * 256):
                         if stream.tell() + len(chunk) > size:
                             raise OSError("Invalid size")
