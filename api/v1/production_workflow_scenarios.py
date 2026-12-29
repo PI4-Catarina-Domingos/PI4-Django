@@ -173,7 +173,22 @@ class ProductionWorkflowAcceptance(ProductionHttpScenarios, unittest.TestCase):
         )
         self.assertEqual(command("START", 2).status_code, 200)
         self.assertEqual(command("PAUSE", 3, reason="Aguardar material").status_code, 200)
+
+        def active_seconds():
+            response = self.client.get(f"/api/v1/works/{self.work.id}/executions", **owner_auth)
+            self.assertEqual(response.status_code, 200)
+            return response.json()["data"][0]["activeSeconds"]
+
+        paused = active_seconds()
+        self.assertIsInstance(paused, int)
+        # Cross one full server-side second to catch a timer that includes an open pause.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_sleep(1.05)")
+        self.assertEqual(active_seconds(), paused)
         self.assertEqual(command("RESUME", 4).status_code, 200)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_sleep(1.05)")
+        self.assertGreater(active_seconds(), paused)
         self.assertEqual(
             command("COMPLETE", 5, nextStageId=str(uuid.uuid4())).status_code,
             409,
