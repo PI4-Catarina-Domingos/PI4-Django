@@ -31,7 +31,7 @@ def install_existing_schema(port, password):
 
 def migrate(port, password, target):
     subprocess.run(
-        ["node", "scripts/migrate.mjs", "--to", target], cwd=DATABASE_REPO, check=True,
+        ["node", "scripts/migrate.mjs", "--to", target], cwd=DATABASE_REPO.resolve(), check=True,
         env={**os.environ, "DB_TARGET": "local", "MIGRATION_TARGET": target,
              "DATABASE_URL": f"postgresql://{BOOTSTRAP_USER}:{password}@{HOST}:{port}/{DATABASE}"},
     )

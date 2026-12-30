@@ -71,32 +71,31 @@ def database_for_target(env, target, schema):
     elif schema != "pi4" or env.get("PI4_NEON_BRANCH_ID") != NEON_DEVELOPMENT_BRANCH:
         raise ImproperlyConfigured("Neon exige schema pi4 e a branch development autorizada.")
 
-    dsn = env.get("PI4_STAGING_DATABASE_URL" if staging else "NEON_RUNTIME_DATABASE_URL", "")
+    dsn_key = "PI4_STAGING_DATABASE_URL" if staging else "NEON_RUNTIME_DATABASE_URL"
+    dsn = env.get(dsn_key, "")
     if not dsn.startswith(("postgresql://", "postgres://")):
-        raise ImproperlyConfigured(
-            "Configure NEON_RUNTIME_DATABASE_URL com o URI direto da Neon."
-        )
+        raise ImproperlyConfigured(f"Configure {dsn_key} com o URI direto da Neon.")
     try:
         parts = conninfo_to_dict(dsn)
     except ProgrammingError:
-        raise ImproperlyConfigured("NEON_RUNTIME_DATABASE_URL inválida.") from None
+        raise ImproperlyConfigured(f"{dsn_key} inválida. Verifique a codificação da senha no URI.") from None
 
     host = parts.get("host", "")
+    role = STAGING_ROLE if staging else NEON_RUNTIME_ROLE
     allowed = {"host", "port", "dbname", "user", "password", "sslmode", "channel_binding"}
-    if (
-        set(parts) - allowed
-        or not re.fullmatch(r"ep-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.neon\.tech", host)
-        or host.split(".", 1)[0].endswith("-pooler")
-        or parts.get("dbname") != "neondb"
-        or parts.get("port", "5432") != "5432"
-        or parts.get("user") != (STAGING_ROLE if staging else NEON_RUNTIME_ROLE)
-        or not parts.get("password")
-        or parts.get("sslmode", "require") not in {"require", "verify-full"}
-        or parts.get("channel_binding", "require") != "require"
-    ):
-        raise ImproperlyConfigured(
-            "Neon exige um URI direto e seguro para neondb com o role runtime do ambiente."
-        )
+    # Never include the URI, parsed values or libpq diagnostics in build logs.
+    if set(parts) - allowed:
+        raise ImproperlyConfigured(f"{dsn_key} contém opções de ligação não autorizadas.")
+    if (not re.fullmatch(r"ep-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.neon\.tech", host)
+            or host.split(".", 1)[0].endswith("-pooler")):
+        raise ImproperlyConfigured(f"{dsn_key} exige o endpoint Neon direto, sem -pooler.")
+    if parts.get("dbname") != "neondb" or parts.get("port", "5432") != "5432":
+        raise ImproperlyConfigured(f"{dsn_key} exige a base neondb na porta 5432.")
+    if parts.get("user") != role or not parts.get("password"):
+        raise ImproperlyConfigured(f"{dsn_key} exige a role {role} com senha.")
+    if (parts.get("sslmode", "require") not in {"require", "verify-full"}
+            or parts.get("channel_binding", "require") != "require"):
+        raise ImproperlyConfigured(f"{dsn_key} exige TLS e channel_binding=require.")
 
     read_only = env.get("PI4_NEON_READ_ONLY", "true").lower()
     if read_only not in {"true", "false"}:

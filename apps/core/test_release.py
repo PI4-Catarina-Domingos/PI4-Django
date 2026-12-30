@@ -1,5 +1,7 @@
 import hashlib
 import io
+import os
+import runpy
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +15,8 @@ from django.test.client import RequestFactory
 from config.database import database_for_target, workflow_allowed, NEON_DEVELOPMENT_BRANCH
 from config.guards import ApiGuards
 from django.http import HttpResponse
+from dotenv import dotenv_values
+
 from .storage import ObjectStore, validate_store
 
 
@@ -52,10 +56,12 @@ class StorageTests(SimpleTestCase):
         self.assertEqual(client.put_object.call_args.kwargs["Key"], pk.hex)
         self.assertEqual(client.put_object.call_args.kwargs["Bucket"], "pi4-private")
         self.assertEqual(client.put_object.call_args.kwargs["IfNoneMatch"], "*")
-        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data)}
+        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data),
+                                          "Metadata": {"sha256": digest}}
         with store.verified(pk, len(data), digest) as stream:
             self.assertEqual(stream.read(), data)
-        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data[::-1])}
+        client.get_object.return_value = {"ContentLength": len(data), "Body": io.BytesIO(data[::-1]),
+                                          "Metadata": {"sha256": digest}}
         with self.assertRaises(OSError):
             store.verified(pk, len(data), digest)
         site = ObjectStore("site")
@@ -63,6 +69,88 @@ class StorageTests(SimpleTestCase):
         client.delete_object.assert_called_once_with(Bucket="pi4-site", Key=pk.hex)
         with self.settings(PI4_R2_ENDPOINT="http://example.test"), self.assertRaises(ImproperlyConfigured):
             validate_store()
+
+
+class RenderDeploymentTests(SimpleTestCase):
+    root = Path(__file__).resolve().parents[2]
+
+    def setUp(self):
+        self.env = dict(dotenv_values(self.root / "staging.env.example", interpolate=False))
+        self.env.update(
+            RENDER="true",
+            DJANGO_SECRET_KEY="synthetic-staging-test-0123456789-" * 2,
+            PI4_STAGING_DATABASE_URL=(
+                "postgresql://pi4_runtime_staging:fixture%40test@ep-example.test.neon.tech:5432/"
+                "neondb?sslmode=verify-full&channel_binding=require"
+            ),
+            PI4_R2_ENDPOINT="https://" + "a" * 32 + ".eu.r2.cloudflarestorage.com",
+            PI4_R2_PRIVATE_KEY="private-test", PI4_R2_PRIVATE_SECRET="private-fixture",
+            PI4_R2_SITE_KEY="site-test", PI4_R2_SITE_SECRET="site-fixture",
+        )
+
+    def staging_settings(self, **changes):
+        # Exercise the real startup checks without replacing the test runner's SQLite connection.
+        with patch.dict(os.environ, {**self.env, **changes}, clear=True):
+            return runpy.run_path(str(self.root / "config/settings.py"), run_name="config._staging_test")
+
+    @patch("api.v1.health.connection")
+    def test_https_proxy_redirect_and_hsts(self, connection):
+        cfg = self.staging_settings()
+        host = self.env["DJANGO_ALLOWED_HOSTS"]
+        self.assertTrue(cfg["SESSION_COOKIE_SECURE"] and cfg["CSRF_COOKIE_SECURE"])
+        self.assertTrue(cfg["CSRF_COOKIE_HTTPONLY"])
+        self.assertFalse(cfg["PI4_ODONTOGRAM_WRITES_ENABLED"])
+        self.assertFalse(cfg["PI4_OPERATIONAL_WORKFLOW_ENABLED"])
+        with self.settings(**{k: v for k, v in cfg.items() if k.startswith("SECURE_")},
+                           ALLOWED_HOSTS=cfg["ALLOWED_HOSTS"], PI4_DB_TARGET="staging"):
+            for headers in ({}, {"HTTP_X_FORWARDED_PROTO": "http"}):
+                response = self.client.get("/api/health", HTTP_HOST=host, **headers)
+                self.assertEqual(response.status_code, 301)
+                self.assertEqual(response["Location"], f"https://{host}/api/health")
+            connection.cursor.assert_not_called()
+            response = self.client.get("/api/health", HTTP_HOST=host, HTTP_X_FORWARDED_PROTO="https")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"status": "ok", "database": "up", "environment": "neon-staging"})
+            self.assertEqual(response["Strict-Transport-Security"], "max-age=3600; includeSubDomains; preload")
+            self.assertEqual(self.client.get("/api/health", HTTP_HOST="invalid.test",
+                                             HTTP_X_FORWARDED_PROTO="https").status_code, 400)
+
+    def test_render_rejects_unsafe_settings(self):
+        for key, value in (
+            ("PI4_DB_TARGET", "local"), ("DJANGO_DEBUG", "true"), ("DJANGO_SECRET_KEY", ""),
+            ("DJANGO_ALLOWED_HOSTS", "*"), ("DJANGO_CSRF_TRUSTED_ORIGINS", "http://example.test"),
+            ("PI4_ODONTOGRAM_WRITES_ENABLED", "true"), ("PI4_STORAGE", "local"),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(ImproperlyConfigured, key):
+                self.staging_settings(**{key: value})
+
+    def test_staging_database_contract_and_safe_errors(self):
+        db = self.staging_settings()["DATABASES"]["default"]
+        self.assertEqual((db["USER"], db["NAME"], db["PORT"]), ("pi4_runtime_staging", "neondb", "5432"))
+        self.assertEqual(db["OPTIONS"]["options"], "-c search_path=pg_catalog,pi4,pg_temp")
+        self.assertEqual(db["OPTIONS"]["sslmode"], "verify-full")
+        self.assertEqual(db["OPTIONS"]["channel_binding"], "require")
+        uri = self.env["PI4_STAGING_DATABASE_URL"]
+        for old, new in (("ep-example", "ep-example-pooler"), ("neondb", "postgres"),
+                         ("pi4_runtime_staging", "neondb_owner"), ("verify-full", "disable"),
+                         ("require", "disable"), ("%40", "%ZZ"), ("require", "require&options=unsafe")):
+            with self.subTest(old=old), self.assertRaisesRegex(ImproperlyConfigured, "PI4_STAGING_DATABASE_URL") as err:
+                self.staging_settings(PI4_STAGING_DATABASE_URL=uri.replace(old, new))
+            self.assertNotIn("fixture", str(err.exception))
+
+    def test_staging_r2_requires_eu_and_separate_credentials(self):
+        def validate(**changes):
+            cfg = self.staging_settings(**changes)
+            with self.settings(PI4_DB_TARGET="staging", PI4_STORAGE=cfg["PI4_STORAGE"],
+                               PI4_R2_ENDPOINT=cfg["PI4_R2_ENDPOINT"], PI4_R2=cfg["PI4_R2"]):
+                validate_store()
+
+        validate()
+        for key in ("BUCKET", "KEY", "SECRET"):
+            with self.subTest(key=key), self.assertRaises(ImproperlyConfigured):
+                validate(**{f"PI4_R2_SITE_{key}": self.env[f"PI4_R2_PRIVATE_{key}"]})
+        with self.assertRaises(ImproperlyConfigured):
+            validate(PI4_R2_ENDPOINT=self.env["PI4_R2_ENDPOINT"].replace(".eu.", "."))
 
 
 class StagingTests(SimpleTestCase):

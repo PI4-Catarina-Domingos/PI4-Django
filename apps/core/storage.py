@@ -18,6 +18,11 @@ def validate_store():
             raise ImproperlyConfigured("Os diretórios de documentos e website devem ser independentes.")
     elif settings.PI4_STORAGE == "r2":
         buckets = [settings.PI4_R2[area]["bucket"] for area in ("private", "site")]
+        if settings.PI4_DB_TARGET == "staging":
+            if not settings.PI4_R2_ENDPOINT.endswith(".eu.r2.cloudflarestorage.com"):
+                raise ImproperlyConfigured("PI4_R2_ENDPOINT exige a jurisdição EU em staging.")
+            if settings.PI4_R2["private"]["secret"] == settings.PI4_R2["site"]["secret"]:
+                raise ImproperlyConfigured("Staging exige credenciais R2 independentes para cada bucket.")
         if (not re.fullmatch(r"https://[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com", settings.PI4_R2_ENDPOINT)
                 or len(set(buckets)) != 2 or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", b) for b in buckets)
                 or any(not all(cfg.values()) for cfg in settings.PI4_R2.values())
@@ -106,8 +111,11 @@ class ObjectStore:
                 obj = self.client.get_object(Bucket=self.bucket, Key=key)
                 sha = hashlib.sha256()
                 with closing(obj["Body"]) as source:
-                    if obj["ContentLength"] != size:
+                    if obj.get("ContentLength") != size:
                         raise OSError("Invalid size")
+                    # Check the upload metadata against SQL, then hash the actual bytes.
+                    if obj.get("Metadata", {}).get("sha256") != digest:
+                        raise OSError("Invalid checksum metadata")
                     while chunk := source.read(1024 * 256):
                         if stream.tell() + len(chunk) > size:
                             raise OSError("Invalid size")

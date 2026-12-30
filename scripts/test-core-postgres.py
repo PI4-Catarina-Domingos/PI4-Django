@@ -29,7 +29,8 @@ def migrate(database, target=None, *, expect_failure=False):
     command = ["node", "scripts/migrate.mjs"]
     if target:
         command += ["--to", target]
-    result = subprocess.run(command, cwd=repo, check=not expect_failure, capture_output=expect_failure, env={
+    # Node resolves the module URL through junctions before comparing it to argv[1].
+    result = subprocess.run(command, cwd=repo.resolve(), check=not expect_failure, capture_output=expect_failure, env={
         **os.environ, "DB_TARGET": "local",
         "DATABASE_URL": f"postgresql://pi4test:{password}@127.0.0.1:{port}/{database}",
     })
@@ -322,24 +323,29 @@ def exercise_clients():
                 commands.append(["node", "--experimental-transform-types", "test/core-contract.mjs"])
             for command in commands:
                 subprocess.run(command,
-                               cwd=repo.parent / "PI4-Web", check=True, timeout=90, env={
+                               cwd=(repo.parent / "PI4-Web").resolve(), check=True, timeout=90, env={
                                    **os.environ, "PI4_TEST_EMAIL": fixture.admin.email,
                                    "PI4_TEST_CLINIC": user.email,
                                    "PI4_TEST_PASSWORD": "Synthetic!Password2026",
                                    "PI4_TEST_ORIGIN": f"http://127.0.0.1:{server.server_port}"})
             def android(flavor, test, account, **extras):
+                project = (repo.parent / "PI4-Mobile-Clinica/mobile_colaborador").resolve()
                 with tempfile.TemporaryDirectory() as temp:
                     config = Path(temp) / "android.json"
                     config.write_text(json.dumps({
                         "PI4_API_BASE_URL": f"http://10.0.2.2:{server.server_port}/api/v1",
                         "PI4_TEST_EMAIL": account.email, "PI4_TEST_PASSWORD": "Synthetic!Password2026",
+                        "PI4_CAPTURE_EVIDENCE": os.environ.get("PI4_CAPTURE_EVIDENCE") == "1",
                         **extras,
                     }), encoding="utf-8")
-                    subprocess.run([shutil.which("flutter"), "test", f"integration_test/{test}_acceptance_test.dart",
+                    target = f"integration_test/{test}_acceptance_test.dart"
+                    runner = (["drive", "--no-dds", "--driver=test_driver/acceptance.dart", "--target", target]
+                              if "--drive" in sys.argv else ["test", target])
+                    subprocess.run([shutil.which("flutter"), *runner,
                                     "--flavor", flavor, "-d", os.environ.get("PI4_ANDROID_DEVICE", "emulator-5554"),
                                     f"--dart-define-from-file={config}"], check=True, timeout=900,
                                    env={**os.environ, "PI4_TEST_PACKAGE": "1"},
-                                   cwd=repo.parent / "PI4-Mobile-Clinica/mobile_colaborador")
+                                   cwd=project)
 
             if "--clinic" in sys.argv:
                 android("clinica", "clinic", user, PI4_TEST_REGISTRY=operational, PI4_TEST_OTHER=other.email)
