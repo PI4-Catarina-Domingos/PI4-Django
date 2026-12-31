@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.hashers import ScryptPasswordHasher, make_password
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.exceptions import AuthenticationFailed
 
 from apps.accounts.auth_service import (
@@ -140,7 +140,7 @@ class CredentialAuthenticationTests(SimpleTestCase):
         )
 
 
-class SessionServiceTests(SimpleTestCase):
+class SessionServiceTests(TestCase):
     @patch("apps.accounts.auth_service.AuthSession.objects.create")
     @patch("apps.accounts.auth_service.secrets.token_urlsafe")
     @patch("apps.accounts.auth_service.timezone.now")
@@ -152,13 +152,15 @@ class SessionServiceTests(SimpleTestCase):
     ):
         instant = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
         raw_token = "synthetic-session-token"
-        user = SimpleNamespace(id="synthetic-user")
+        user = SimpleNamespace(pk="synthetic-user", active=True, password_hash="fixture")
         session = SimpleNamespace(id="synthetic-session")
         now.return_value = instant
         token_urlsafe.return_value = raw_token
         create.return_value = session
 
-        result = create_session(user)
+        with patch("apps.accounts.auth_service.PI4User.objects.select_for_update") as locked:
+            locked.return_value.get.return_value = user
+            result = create_session(user)
 
         self.assertEqual(result, (session, raw_token))
         values = create.call_args.kwargs
