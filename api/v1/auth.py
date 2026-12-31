@@ -108,6 +108,8 @@ def login(request):
         )
 
     session, raw_token = create_session(user)
+    if session is None:
+        return JsonResponse({"error": "Email ou palavra-passe inválidos."}, status=401)
 
     response = JsonResponse({
         "data": {

@@ -132,3 +132,18 @@ if PI4_DB_TARGET == "staging":
         "loggers": {name: {"handlers": ["discard"], "propagate": False}
                     for name in ("django", "django.server", "django.request", "django.security", "botocore")},
     }
+
+# Recovery links never use request headers or an arbitrary return URL.
+PI4_RECOVERY_ORIGIN = "https://catarinadomingoslab.vercel.app"
+PI4_RECOVERY_ENABLED = PI4_DB_TARGET == "staging" and os.environ.get("PI4_RECOVERY_ENABLED") == "true"
+if PI4_RECOVERY_ENABLED:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_HOST = os.environ.get("PI4_SMTP_HOST")
+    EMAIL_HOST_USER = os.environ.get("PI4_SMTP_USER")
+    EMAIL_HOST_PASSWORD = os.environ.get("PI4_SMTP_PASSWORD")
+    DEFAULT_FROM_EMAIL = os.environ.get("PI4_SMTP_FROM")
+    EMAIL_PORT = int(os.environ.get("PI4_SMTP_PORT", "587"))
+    EMAIL_TIMEOUT = 10
+    EMAIL_USE_TLS = True
+    if not all((EMAIL_HOST, EMAIL_HOST_USER, EMAIL_HOST_PASSWORD, DEFAULT_FROM_EMAIL)):
+        raise ImproperlyConfigured("Configuração SMTP incompleta.")

@@ -55,6 +55,8 @@ def mobile_login(request):
         return error("FORBIDDEN", 403)
 
     session, token = create_session(user, mobile=True)
+    if session is None:
+        return error("INVALID_CREDENTIALS", 401)
     return JsonResponse({
         "data": {
             "token": token,
