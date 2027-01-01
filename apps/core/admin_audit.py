@@ -1,4 +1,5 @@
 import logging
+import re
 import uuid
 
 from django.conf import settings
@@ -40,6 +41,12 @@ def record_admin_event(actor_id, entity_type, entity_id, operation, fields=()):
             operation=operation,
             changed_fields=sorted(set(fields)),
         )
-    except DatabaseError:
-        logger.error("Falha na persistência da auditoria administrativa", extra={"operation": operation})
+    except DatabaseError as exc:
+        # Never log SQL, bound values or PostgreSQL's failing row detail.
+        state = getattr(exc.__cause__, "sqlstate", None)
+        logger.error(
+            "Falha na persistência da auditoria administrativa (SQLSTATE %s)",
+            state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else "unknown",
+            extra={"operation": operation},
+        )
         raise AdminAuditUnavailable from None
