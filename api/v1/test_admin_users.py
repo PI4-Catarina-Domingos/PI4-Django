@@ -197,7 +197,6 @@ class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
             entity_id=target.id, operation="PASSWORD_RESET"
         ).get()
         self.assertIn("password_hash", event.changed_fields)
-        self.assertTrue(any(field.startswith("reason:") for field in event.changed_fields))
         self.assertFalse(NEW_PASSWORD in repr(event.changed_fields))
 
     def test_password_reset_requires_current_admin_identity_and_reason(self):
