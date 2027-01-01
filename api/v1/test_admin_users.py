@@ -173,11 +173,8 @@ class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
         session.refresh_from_db()
         self.assertIsNotNone(session.revoked_at)
 
-    def test_password_reset_revokes_session_and_replaces_password(self):
-        target = self.make_user("password@example.test", "COLLABORATOR")
-        session, _ = create_session(target)
-
-        response = self.request(
+    def reset_user_password(self, target):
+        return self.request(
             "post",
             f"/api/v1/admin/users/{target.id}/password",
             {
@@ -188,16 +185,67 @@ class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
             },
         )
 
+    def test_password_reset_revokes_session_and_replaces_password(self):
+        target = self.make_user("password@example.test", "CLINIC")
+        web, _ = create_session(target)
+        mobile, _ = create_session(target, mobile=True)
+
+        response = self.reset_user_password(target)
+
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["sessionsRevoked"], 2)
         self.assertIsNone(authenticate_credentials(target.email, PASSWORD))
         self.assertIsNotNone(authenticate_credentials(target.email, NEW_PASSWORD))
-        session.refresh_from_db()
-        self.assertIsNotNone(session.revoked_at)
-        event = AdminAuditEvent.objects.filter(
-            entity_id=target.id, operation="PASSWORD_RESET"
-        ).get()
-        self.assertIn("password_hash", event.changed_fields)
-        self.assertFalse(NEW_PASSWORD in repr(event.changed_fields))
+        for session in (web, mobile):
+            session.refresh_from_db()
+            self.assertIsNotNone(session.revoked_at)
+        self.assertCountEqual(
+            list(AdminAuditEvent.objects.values_list(
+                "actor_user_id", "entity_type", "entity_id", "operation", "changed_fields"
+            )),
+            [(self.admin.pk, "USER", target.pk, op, [])
+             for op in ("PASSWORD_RESET", "SESSIONS_REVOKE")],
+        )
+
+    def test_reset_without_sessions_only_records_password_reset(self):
+        target = self.make_user("idle@example.test", "COLLABORATOR")
+        response = self.reset_user_password(target)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"]["sessionsRevoked"], 0)
+        event = AdminAuditEvent.objects.get()
+        self.assertEqual((event.entity_id, event.operation, event.changed_fields),
+                         (target.pk, "PASSWORD_RESET", []))
+
+    def test_reset_rolls_back_password_sessions_and_first_event_if_second_event_fails(self):
+        target = self.make_user("rollback@example.test", "CLINIC")
+        original_hash = target.password_hash
+        create_session(target)
+        create_session(target, mobile=True)
+        insert = AdminAuditEvent.objects.create
+
+        def fail_revocation_audit(**values):
+            if values["operation"] == "SESSIONS_REVOKE":
+                self.assertEqual(AdminAuditEvent.objects.get().operation, "PASSWORD_RESET")
+                self.assertFalse(AuthSession.objects.filter(user=target, revoked_at=None).exists())
+                error = Exception("sensitive database detail")
+                error.sqlstate = "23514"
+                raise DatabaseError("sensitive query") from error
+            return insert(**values)
+
+        with patch.object(AdminAuditEvent.objects, "create", side_effect=fail_revocation_audit), \
+                self.assertLogs("apps.core.admin_audit", level="ERROR") as logs:
+            response = self.reset_user_password(target)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "audit_unavailable")
+        self.assertIn("23514", logs.output[0])
+        self.assertNotIn("sensitive", str(logs.output))
+        target.refresh_from_db()
+        self.assertEqual(target.password_hash, original_hash)
+        self.assertIsNotNone(authenticate_credentials(target.email, PASSWORD))
+        self.assertIsNone(authenticate_credentials(target.email, NEW_PASSWORD))
+        self.assertEqual(AuthSession.objects.filter(user=target, revoked_at=None).count(), 2)
+        self.assertFalse(AdminAuditEvent.objects.exists())
 
     def test_password_reset_requires_current_admin_identity_and_reason(self):
         target = self.make_user("password-confirm@example.test", "COLLABORATOR")

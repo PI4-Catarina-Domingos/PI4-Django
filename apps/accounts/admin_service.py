@@ -373,7 +373,8 @@ def reset_password(user_id, password, *, actor_id, reason=None):
         user.password_hash = hash_legacy_password(password)
         user.save(update_fields=["password_hash"])
         revoked = _revoke_sessions(user)
-        record_admin_event(actor_id, "USER", user.id, "PASSWORD_RESET", ["password_hash"])
+        # PostgreSQL requires an empty changed_fields array for both events.
+        record_admin_event(actor_id, "USER", user.id, "PASSWORD_RESET")
         if revoked:
             record_admin_event(actor_id, "USER", user.id, "SESSIONS_REVOKE")
     return user, revoked
