@@ -41,7 +41,13 @@ from .clinics import (
 
 from .mobile_sync import synchronize, receipt
 
+from .account import password
+
 urlpatterns = [
+    path("v1/auth/password/request", password, {"action": "request"}),
+    path("v1/auth/password/reset", password, {"action": "reset"}),
+    path("v1/auth/password/sessions", password, {"action": "sessions"}),
+    path("v1/auth/password/change", password, {"action": "change"}),
     path("v1/admin/site", site.editor),
     path("v1/admin/site/revisions/<int:version>", site.revision),
     path("v1/admin/site/media", site_media.upload),

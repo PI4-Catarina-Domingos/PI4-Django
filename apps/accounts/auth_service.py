@@ -9,6 +9,7 @@ import uuid
 from datetime import timedelta
 
 from django.contrib.auth.hashers import check_password
+from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import AuthSession, PI4User
@@ -178,12 +179,17 @@ def is_mobile_token(raw_token):
     return isinstance(raw_token, str) and _MOBILE_TOKEN_PATTERN.fullmatch(raw_token) is not None
 
 
+@transaction.atomic
 def create_session(user, *, mobile=False):
     """
     Cria uma sessão com token aleatório.
     Apenas o hash SHA-256 é armazenado na BD.
     """
 
+    # Serialize login with password rotation, including mobile logins.
+    current = PI4User.objects.select_for_update().get(pk=user.pk)
+    if not current.active or current.password_hash != user.password_hash:
+        return None, None
     raw_token = f"m_{secrets.token_urlsafe(32)}" if mobile else secrets.token_urlsafe(48)
     duration = MOBILE_SESSION_DURATION if mobile else SESSION_DURATION
 
