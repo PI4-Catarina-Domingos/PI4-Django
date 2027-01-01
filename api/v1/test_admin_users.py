@@ -180,7 +180,12 @@ class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
         response = self.request(
             "post",
             f"/api/v1/admin/users/{target.id}/password",
-            {"password": NEW_PASSWORD},
+            {
+                "password": NEW_PASSWORD,
+                "confirmationPassword": NEW_PASSWORD,
+                "adminPassword": PASSWORD,
+                "reason": "Reposição solicitada pelo utilizador para teste sintético.",
+            },
         )
 
         self.assertEqual(response.status_code, 200)
@@ -188,6 +193,54 @@ class AdminUsersApiTests(UnmanagedTablesMixin, TransactionTestCase):
         self.assertIsNotNone(authenticate_credentials(target.email, NEW_PASSWORD))
         session.refresh_from_db()
         self.assertIsNotNone(session.revoked_at)
+        event = AdminAuditEvent.objects.filter(
+            entity_id=target.id, operation="PASSWORD_RESET"
+        ).get()
+        self.assertIn("password_hash", event.changed_fields)
+        self.assertTrue(any(field.startswith("reason:") for field in event.changed_fields))
+        self.assertFalse(NEW_PASSWORD in repr(event.changed_fields))
+
+    def test_password_reset_requires_current_admin_identity_and_reason(self):
+        target = self.make_user("password-confirm@example.test", "COLLABORATOR")
+        base = {
+            "password": NEW_PASSWORD,
+            "confirmationPassword": NEW_PASSWORD,
+            "adminPassword": "Wrong!Password2026",
+            "reason": "Reposição administrativa autorizada.",
+        }
+        response = self.request(
+            "post", f"/api/v1/admin/users/{target.id}/password", base
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertIsNotNone(authenticate_credentials(target.email, PASSWORD))
+
+        base["adminPassword"] = PASSWORD
+        base["confirmationPassword"] = "Different!Password2026"
+        response = self.request(
+            "post", f"/api/v1/admin/users/{target.id}/password", base
+        )
+        self.assertEqual(response.status_code, 400)
+
+        base["confirmationPassword"] = NEW_PASSWORD
+        base["reason"] = "curto"
+        response = self.request(
+            "post", f"/api/v1/admin/users/{target.id}/password", base
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_password_reset_rejects_current_password(self):
+        target = self.make_user("password-same@example.test", "COLLABORATOR")
+        response = self.request(
+            "post",
+            f"/api/v1/admin/users/{target.id}/password",
+            {
+                "password": PASSWORD,
+                "confirmationPassword": PASSWORD,
+                "adminPassword": PASSWORD,
+                "reason": "Tentativa de manter a palavra-passe atual.",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_deactivate_blocks_login_and_reactivate_restores_it(self):
         target = self.make_user("state@example.test", "COLLABORATOR")

@@ -9,7 +9,7 @@ from apps.core.db05 import installed
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.utils import timezone
 
-from apps.accounts.auth_service import hash_legacy_password
+from apps.accounts.auth_service import hash_legacy_password, verify_stored_password
 from apps.accounts.models import AuthSession, ClinicMembership, PI4User, UserRole
 from apps.clinics.models import Clinic
 from apps.collaborators.models import CollaboratorPermission
@@ -361,17 +361,22 @@ def update_user(user_id, payload, *, actor_id, required_role=None, rejected_role
     return user
 
 
-def reset_password(user_id, password, *, actor_id):
+def reset_password(user_id, password, *, actor_id, reason=None):
     password = validate_password(password)
     with transaction.atomic():
         try:
             user = PI4User.objects.select_for_update().get(id=user_id)
         except PI4User.DoesNotExist:
             raise AdminOperationError("not_found", "Utilizador não encontrado.", status=404) from None
+        if verify_stored_password(password, user.password_hash):
+            raise AdminOperationError("password_unchanged", "Escolha uma palavra-passe diferente da atual.")
         user.password_hash = hash_legacy_password(password)
         user.save(update_fields=["password_hash"])
         revoked = _revoke_sessions(user)
-        record_admin_event(actor_id, "USER", user.id, "PASSWORD_RESET")
+        audit_fields = ["password_hash"]
+        if reason:
+            audit_fields.append(f"reason:{reason}")
+        record_admin_event(actor_id, "USER", user.id, "PASSWORD_RESET", audit_fields)
         if revoked:
             record_admin_event(actor_id, "USER", user.id, "SESSIONS_REVOKE")
     return user, revoked
