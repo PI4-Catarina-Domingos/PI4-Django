@@ -18,7 +18,7 @@ from apps.accounts.admin_service import (
     revoke_user_sessions,
     update_user,
 )
-from apps.accounts.auth_service import is_mobile_token
+from apps.accounts.auth_service import is_mobile_token, verify_stored_password
 from apps.accounts.authentication import PI4TokenAuthentication
 from apps.accounts.models import AdminUserSummary, AuthSession, ClinicMembership, PI4User, UserRole
 from apps.clinics.models import Clinic
@@ -236,9 +236,24 @@ def user_password(request, user_id):
 
     def reset():
         body = _parse_body(request)
-        if set(body) != {"password"}:
+        if set(body) != {"password", "confirmationPassword", "adminPassword", "reason"}:
             raise AdminOperationError("invalid_body", "Pedido inválido.")
-        _, revoked = reset_password(parsed_id, body["password"], actor_id=actor.id)
+        if not isinstance(body["reason"], str) or not 10 <= len(body["reason"].strip()) <= 500:
+            raise AdminOperationError("invalid_reason", "Indique um motivo entre 10 e 500 caracteres.")
+        if body["confirmationPassword"] != body["password"]:
+            raise AdminOperationError("password_confirmation", "A confirmação da palavra-passe não coincide.")
+        if not isinstance(body["adminPassword"], str) or not verify_stored_password(body["adminPassword"], actor.user.password_hash):
+            raise AdminOperationError(
+                "identity_confirmation",
+                "Confirme a sua identidade com a palavra-passe atual.",
+                status=401,
+            )
+        _, revoked = reset_password(
+            parsed_id,
+            body["password"],
+            actor_id=actor.id,
+            reason=body["reason"].strip(),
+        )
         return JsonResponse({"data": {"sessionsRevoked": revoked}})
 
     return _operation(reset)
